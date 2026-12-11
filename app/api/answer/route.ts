@@ -1,0 +1,102 @@
+import { chat, OpenRouterError, parseJsonObject } from "@/lib/openrouter";
+import { handleError } from "@/lib/api";
+import { getAssessment } from "@/lib/store";
+import { LIMITS } from "@/lib/types";
+
+// AI calls can be slow on free models, and several models may be tried in turn.
+export const maxDuration = 300;
+
+/** Questions answered per request. The client sends larger lists in chunks. */
+const MAX_PER_REQUEST = 10;
+
+const SYSTEM_PROMPT = `You write model answers for assessment questions.
+For each question, write a correct, complete answer that would pass the assessment.
+- Use the assessment document for context: scenarios, instructions, required number of items, minimum word counts.
+- Follow each question's instruction word: list, describe, explain, identify, discuss.
+- Write in clear, plain English. For lists, put one item per line starting with "- ".
+- If a question asks the student to look something up (a local service, a website), give a realistic, clearly reasonable answer.
+
+Reply with one JSON object only, no prose:
+{ "answers": [ { "id": "q1", "answer": "..." } ] }
+Include every question id you were given, exactly once.`;
+
+export async function POST(request: Request) {
+  const raw = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!raw || typeof raw !== "object") return error("Send a JSON body.", 400);
+
+  if (typeof raw.courseId !== "string" || typeof raw.unitId !== "string") {
+    return error("Choose a course and unit.", 400);
+  }
+  let documentText: string;
+  let title: string;
+  try {
+    // The document text comes from storage, never from the browser.
+    const assessment = await getAssessment(raw.courseId, raw.unitId);
+    documentText = assessment.documentText;
+    title = assessment.title;
+  } catch (err) {
+    return handleError(err, "Could not load the assessment.");
+  }
+
+  const list = Array.isArray(raw.questions) ? raw.questions : [];
+  if (list.length === 0) return error("No questions to answer.", 400);
+  if (list.length > MAX_PER_REQUEST) return error(`Send at most ${MAX_PER_REQUEST} questions at a time.`, 400);
+
+  const questions: { id: string; number: string; text: string }[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object") return error("Questions are malformed.", 400);
+    const { id, number, text } = item as Record<string, unknown>;
+    if (typeof id !== "string" || !/^[\w-]{1,20}$/.test(id)) return error("Questions are malformed.", 400);
+    if (typeof text !== "string" || !text.trim() || text.length > LIMITS.questionChars) {
+      return error("A question is empty or too long.", 400);
+    }
+    questions.push({ id, number: typeof number === "string" ? number.slice(0, 30) : id, text: text.trim() });
+  }
+  const ids = new Set(questions.map((q) => q.id));
+
+  const user = `Assessment title: ${title}
+
+Questions:
+${questions.map((q) => `id ${q.id} [${q.number}] ${q.text}`).join("\n\n")}
+
+Assessment document (for context):
+"""
+${documentText}
+"""`;
+
+  try {
+    const answers = await chat(
+      [
+        { role: "system", content: SYSTEM_PROMPT },
+        { role: "user", content: user },
+      ],
+      {
+        temperature: 0.4,
+        maxTokens: 8000,
+        // Reject replies that are not JSON or that answer none of the questions, so the next model is tried.
+        parse: (text) => {
+          const parsed = parseJsonObject(text);
+          const out: Record<string, string> = {};
+          for (const a of Array.isArray(parsed.answers) ? parsed.answers : []) {
+            if (!a || typeof a !== "object") continue;
+            const { id, answer } = a as Record<string, unknown>;
+            if (typeof id === "string" && ids.has(id) && typeof answer === "string" && answer.trim()) {
+              out[id] = answer.trim().slice(0, LIMITS.answerChars);
+            }
+          }
+          if (Object.keys(out).length === 0) throw new Error("no usable answers");
+          return out;
+        },
+      },
+    );
+    return Response.json({ answers });
+  } catch (err) {
+    if (err instanceof OpenRouterError) return error(err.message, err.status);
+    console.error("answer failed", err);
+    return error("Something went wrong while writing answers.", 500);
+  }
+}
+
+function error(message: string, status: number) {
+  return Response.json({ error: message }, { status });
+}

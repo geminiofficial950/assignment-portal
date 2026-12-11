@@ -1,0 +1,38 @@
+export type StudentField = {
+  id: string;
+  label: string;
+  hint?: string;
+};
+
+/** A question or task in the assessment that each student has to answer. */
+export type Question = {
+  id: string;
+  /** Numbering as shown in the document, e.g. "1a" or "Q3 b". */
+  number: string;
+  text: string;
+};
+
+/** A question plus the shared answer or key points typed by the user (may be empty). */
+export type QuestionWithAnswer = { number: string; text: string; answer: string };
+
+export const LIMITS = {
+  questions: 150,
+  questionChars: 2000,
+  answerChars: 5000,
+} as const;
+
+export type GenerateRequest = {
+  courseId: string;
+  unitId: string;
+  fields: StudentField[];
+  student: Record<string, string>;
+  level: number;
+  country: string;
+  questions: QuestionWithAnswer[];
+  /** Position of this student in the batch; picks a different answer style per student. */
+  variant: number;
+};
+
+export type GenerateResponse = { content: string };
+
+export type ApiError = { error: string };

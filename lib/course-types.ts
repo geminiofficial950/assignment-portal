@@ -1,0 +1,42 @@
+// Shapes shared by the server (store, API) and the client (pages).
+// Modelled on the portal: a course has a code, a name and units; each unit has a code and a title.
+import type { Question, StudentField } from "./types";
+
+/** A unit's scanned assessment, as the client sees it (without the full document text). */
+export type AssessmentInfo = {
+  fileName: string;
+  uploadedAt: string;
+  title: string;
+  summary: string;
+  fields: StudentField[];
+  questions: Question[];
+  chars: number;
+  truncated: boolean;
+};
+
+export type UnitInfo = {
+  id: string;
+  code: string;
+  title: string;
+  assessment: AssessmentInfo | null;
+  /** Saved answers for this unit's questions, by question id. Cleared when the assessment is replaced. */
+  answers: Record<string, string>;
+};
+
+export type CourseInfo = {
+  id: string;
+  code: string;
+  name: string;
+  createdAt: string;
+  units: UnitInfo[];
+};
+
+/** Vercel refuses request bodies over 4.5 MB, so uploads stay under that. */
+export const MAX_UPLOAD_MB = 4;
+
+export const COURSE_LIMITS = {
+  code: 30,
+  name: 150,
+  unitTitle: 200,
+  unitsPerCourse: 60,
+} as const;

@@ -1,36 +1,43 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Assessment writer
 
-## Getting Started
+Organise assessments by course and unit, then fill them in for a whole class. Each unit's assessment (PDF, DOCX or TXT) is scanned once for the student details it asks for and its questions. The AI writes answers to the questions; every student gets them rewritten in their own words at the chosen English level (1 simple – 5 academic) and regional voice, as one Word file per unit.
 
-First, run the development server:
+- **Courses**: create a course, add units (one by one or a pasted list), upload one assessment per unit.
+- **Write**: pick a course and all units or one unit, review the questions per unit (expand or collapse each), add students, write copies, download a zip with one folder per student.
+
+## Setup
 
 ```bash
+npm install
+cp .env.example .env   # then set OPENROUTER_API_KEY and MONGODB_URI
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Open http://localhost:3000.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+| Variable | Required | Notes |
+| --- | --- | --- |
+| `OPENROUTER_API_KEY` | yes | Server-side only, never sent to the browser |
+| `MONGODB_URI` | yes | MongoDB connection string. Data goes in the database `assessment_writer` (or `MONGODB_DB`) |
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Models
 
-## Learn More
+The model is chosen automatically. Muse Ember 1.1 is tried first; if it fails, free chat models listed on OpenRouter are tried one at a time (at most 5 per request). Perplexity Decider and Nemotron Rerank are not used: they do not work with the chat endpoint. See `lib/models.ts`.
 
-To learn more about Next.js, take a look at the following resources:
+## How it works
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+- MongoDB, database `assessment_writer`: collection `courses` holds courses, units, scanned assessments and saved answers (one document per course). Uploaded files are stored in GridFS (bucket `assessmentFiles`), so nothing is written to the server disk and it runs on Vercel.
+- `scripts/import-json-to-mongo.mjs` – one-time import of the old local `data/` folder: `node --env-file=.env scripts/import-json-to-mongo.mjs`.
+- `app/api/courses/...` – create, rename and delete courses and units; upload an assessment (scanned once by `lib/scan.ts`); save answers.
+- `app/api/answer` – writes answers for a unit's questions, 8 at a time.
+- `app/api/generate` – writes one student's copy of one unit. Only answered questions are included; unanswered ones stay blank.
+- `lib/writing-style.ts` – English level, country and per-student answer style used in the prompts.
+- `lib/export-docx.ts` – builds the `.docx` files and the zip in the browser.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## Limits
 
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- Scanned PDFs (images only) are not supported; the file needs selectable text.
+- Documents longer than 60,000 characters are cut to the first 60,000.
+- Uploads are limited to 4 MB, because Vercel refuses request bodies over 4.5 MB.
+- AI routes allow up to 300 seconds (`maxDuration`); on the Vercel Hobby plan that is the maximum.
+- There is no login. Do not deploy this publicly as is: anyone with the URL could use your OpenRouter credits.

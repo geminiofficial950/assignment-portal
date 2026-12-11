@@ -1,0 +1,238 @@
+import { chat, OpenRouterError, parseJsonObject } from "@/lib/openrouter";
+import { handleError, jsonError } from "@/lib/api";
+import { getAssessment } from "@/lib/store";
+import { MAX_DOCUMENT_CHARS } from "@/lib/extract";
+import { answerApproach, countryInstructions, ENGLISH_LEVELS, type EnglishLevel } from "@/lib/writing-style";
+import { LIMITS, type GenerateResponse, type QuestionWithAnswer } from "@/lib/types";
+
+// AI calls can be slow on free models, and several models may be tried in turn.
+export const maxDuration = 300;
+
+const MAX_FIELDS = 12;
+const MAX_VALUE_CHARS = 200;
+
+type ValidRequest = {
+  title: string;
+  documentText: string;
+  details: { label: string; value: string }[];
+  level: EnglishLevel;
+  country: string;
+  questions: QuestionWithAnswer[];
+  variant: number;
+};
+
+/** Body: { courseId, unitId, fields, student, level, country, questions, variant }. */
+export async function POST(request: Request) {
+  try {
+    const raw = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!raw || typeof raw !== "object") return jsonError("Send a JSON body.", 400);
+    if (typeof raw.courseId !== "string" || typeof raw.unitId !== "string") {
+      return jsonError("Choose a course and unit.", 400);
+    }
+    // The document text comes from storage, never from the browser.
+    const assessment = await getAssessment(raw.courseId, raw.unitId);
+    const parsed = validate({ ...raw, documentText: assessment.documentText, title: assessment.title });
+    if (typeof parsed === "string") return jsonError(parsed, 400);
+
+    const content =
+      parsed.questions.length > 0 ? await writeFromAnswers(parsed) : await writeWholeDocument(parsed);
+    const body: GenerateResponse = { content };
+    return Response.json(body);
+  } catch (err) {
+    return handleError(err, "Something went wrong while writing.");
+  }
+}
+
+function voice({ level, country, variant }: ValidRequest): string {
+  const style = ENGLISH_LEVELS[level];
+  return `English level ${level} of 5 (${style.label}): ${style.instructions}
+Regional voice: ${countryInstructions(country)}
+How this student builds answers: ${answerApproach(variant)}`;
+}
+
+/**
+ * Questions were found: only the questions that have an answer are rewritten for this student.
+ * The document is assembled here, so unanswered questions stay blank and the AI cannot add answers.
+ */
+async function writeFromAnswers(req: ValidRequest): Promise<string> {
+  const answered = req.questions
+    .map((q, i) => ({ ...q, key: `a${i + 1}` }))
+    .filter((q) => q.answer);
+  if (answered.length === 0) {
+    throw new OpenRouterError("Write at least one answer in Questions first.", 400);
+  }
+
+  const system = `You rewrite answers so they read as this student's own work.
+For each answer: keep every fact and point, but write it fresh in this student's own words and sentence structure. Do not copy sentences from the original answer. Do not add new points that change the meaning.
+
+${voice(req)}
+
+Keep any list as a list, one item per line starting with "- ".
+Reply with one JSON object only, no prose:
+{ "answers": [ { "key": "a1", "answer": "..." } ] }
+Include every key you were given, exactly once. Do not add other keys.`;
+
+  const user = `Student: ${req.details.map((d) => `${d.label}: ${d.value}`).join(", ")}
+
+${answered.map((q) => `key ${q.key}\nQuestion [${q.number}]: ${q.text}\nOriginal answer: ${q.answer}`).join("\n\n")}`;
+
+  const keys = new Set(answered.map((q) => q.key));
+  const rewritten = await chat(
+    [
+      { role: "system", content: system },
+      { role: "user", content: user },
+    ],
+    {
+      temperature: 0.9,
+      maxTokens: 16000,
+      // Every answered question must come back, otherwise the next model is tried.
+      parse: (text) => {
+        const json = parseJsonObject(text);
+        const out = new Map<string, string>();
+        for (const a of Array.isArray(json.answers) ? json.answers : []) {
+          if (!a || typeof a !== "object") continue;
+          const { key, answer } = a as Record<string, unknown>;
+          if (typeof key === "string" && keys.has(key) && typeof answer === "string" && answer.trim()) {
+            out.set(key, answer.trim());
+          }
+        }
+        if (out.size < keys.size) throw new Error(`rewrote ${out.size} of ${keys.size} answers`);
+        return out;
+      },
+    },
+  );
+
+  const byIndex = new Map(answered.map((q) => [q.key, rewritten.get(q.key)!]));
+  const lines = [`# ${req.title}`, "", ...req.details.map((d) => `**${d.label}:** ${d.value}`), ""];
+  req.questions.forEach((q, i) => {
+    lines.push(`## ${q.number}. ${oneLine(q.text)}`, "");
+    const answer = byIndex.get(`a${i + 1}`);
+    if (answer) lines.push(safeMarkdown(answer), "");
+  });
+  return lines.join("\n").trim();
+}
+
+/** No questions were found: the AI answers the whole document, as before. */
+async function writeWholeDocument(req: ValidRequest): Promise<string> {
+  const system = `You write one student's completed assessment.
+Answer every question or task in the assessment document fully and correctly, in order, keeping the original numbering, as this student would in their own words.
+Follow each question's instruction words and lengths (list, describe, explain, minimum words).
+
+${voice(req)}
+
+Output format, strictly:
+- Start with "# " and the assessment title.
+- Then the student details, one per line as "**Label:** value".
+- Then each question as a "## " heading: its number and the question text, followed by the answer.
+- Use only headings (#, ##, ###), paragraphs, "- " bullet lists, "1. " numbered lists and **bold**. No tables, no code blocks, no images.
+- Output the completed assessment only. No notes to the reader, no preamble, no closing remarks.`;
+
+  const user = `Assessment title: ${req.title}
+
+Student details:
+${req.details.map((d) => `${d.label}: ${d.value}`).join("\n")}
+
+Assessment document:
+"""
+${req.documentText}
+"""`;
+
+  return chat(
+    [
+      { role: "system", content: system },
+      { role: "user", content: user },
+    ],
+    {
+      temperature: 0.9,
+      maxTokens: 16000,
+      parse: (text) => {
+        const cleaned = stripFence(text);
+        if (cleaned.length < 80) throw new Error("answer too short");
+        return cleaned;
+      },
+    },
+  );
+}
+
+function oneLine(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+/** Answers are body text: a line starting with "#" must not turn into a heading. */
+function safeMarkdown(text: string): string {
+  return stripFence(text)
+    .split("\n")
+    .map((line) => line.replace(/^\s*#+\s*/, ""))
+    .join("\n");
+}
+
+function validate(raw: unknown): ValidRequest | string {
+  if (!raw || typeof raw !== "object") return "Send a JSON body.";
+  const body = raw as Record<string, unknown>;
+
+  const documentText = typeof body.documentText === "string" ? body.documentText.trim() : "";
+  if (!documentText) return "The assessment text is missing. Upload the document again.";
+  if (documentText.length > MAX_DOCUMENT_CHARS) return "The assessment text is too long.";
+
+  const title = typeof body.title === "string" ? body.title.trim().slice(0, 120) : "";
+
+  const level = Number(body.level);
+  if (!Number.isInteger(level) || level < 1 || level > 5) return "English level must be 1 to 5.";
+
+  const country = typeof body.country === "string" ? body.country.trim() : "";
+  if (!country || country.length > 60) return "Choose a country.";
+
+  const variant = Number(body.variant);
+  const safeVariant = Number.isInteger(variant) && variant >= 0 && variant < 10_000 ? variant : 0;
+
+  if (!Array.isArray(body.fields) || body.fields.length === 0 || body.fields.length > MAX_FIELDS) {
+    return "Student fields are missing.";
+  }
+  const student =
+    body.student && typeof body.student === "object" ? (body.student as Record<string, unknown>) : {};
+
+  const details: { label: string; value: string }[] = [];
+  for (const f of body.fields) {
+    if (!f || typeof f !== "object") return "Student fields are malformed.";
+    const { id, label } = f as Record<string, unknown>;
+    if (typeof id !== "string" || typeof label !== "string") return "Student fields are malformed.";
+    const value = student[id];
+    const text = typeof value === "string" ? value.trim() : "";
+    if (text.length > MAX_VALUE_CHARS) return `${label.slice(0, 60)} is too long.`;
+    if (text) details.push({ label: label.trim().slice(0, 60), value: text });
+  }
+  if (details.length === 0) return "Fill in at least one detail for this student.";
+
+  const rawQuestions = Array.isArray(body.questions) ? body.questions : [];
+  if (rawQuestions.length > LIMITS.questions) return `At most ${LIMITS.questions} questions are supported.`;
+  const questions: QuestionWithAnswer[] = [];
+  for (const q of rawQuestions) {
+    if (!q || typeof q !== "object") return "Questions are malformed.";
+    const { number, text, answer } = q as Record<string, unknown>;
+    if (typeof text !== "string" || !text.trim()) continue;
+    if (text.length > LIMITS.questionChars) return "A question is too long.";
+    if (typeof answer === "string" && answer.length > LIMITS.answerChars) {
+      return `The answer for question ${String(number).slice(0, 20)} is too long.`;
+    }
+    questions.push({
+      number: typeof number === "string" ? number.trim().slice(0, 30) : String(questions.length + 1),
+      text: text.trim(),
+      answer: typeof answer === "string" ? answer.trim() : "",
+    });
+  }
+
+  return {
+    title: title || "Assessment",
+    documentText,
+    details,
+    level: level as EnglishLevel,
+    country,
+    questions,
+    variant: safeVariant,
+  };
+}
+
+function stripFence(text: string): string {
+  const fenced = text.match(/^```(?:markdown|md)?\n([\s\S]*?)\n```$/);
+  return fenced ? fenced[1].trim() : text;
+}
