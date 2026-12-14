@@ -147,9 +147,9 @@ export function UnitDetails({
               ) : (
                 <ol className="divide-y divide-line rounded-[18px] border border-line">
                   {a.questions.map((q) => (
-                    <li key={q.id} className="flex gap-3 px-3 py-3">
-                      <span className="mt-0.5 min-w-10 text-[12px] tabular-nums text-accent">{q.number}</span>
-                      <p className="min-w-0 flex-1 whitespace-pre-wrap text-[14px] leading-6">{q.text}</p>
+                    <li key={q.id} className="flex flex-wrap gap-x-3 gap-y-1 px-3 py-3">
+                      <span className="mt-0.5 w-28 shrink-0 break-words text-[12px] tabular-nums text-accent">{q.number}</span>
+                      <p className="min-w-0 grow basis-64 whitespace-pre-wrap break-words text-[14px] leading-6">{q.text}</p>
                     </li>
                   ))}
                 </ol>

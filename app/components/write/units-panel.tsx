@@ -201,11 +201,11 @@ export function UnitsPanel({
                         const isBusy = answering.has(key);
                         return (
                           <li key={q.id} className="rounded-[18px] border border-line bg-white/70 p-3">
-                            <div className="flex items-start gap-3">
-                              <span className="mt-0.5 min-w-10 text-[12px] tabular-nums text-accent">
+                            <div className="flex flex-wrap items-start gap-x-3 gap-y-1">
+                              <span className="mt-0.5 w-28 shrink-0 break-words text-[12px] tabular-nums text-accent">
                                 {q.number}
                               </span>
-                              <p className="flex-1 whitespace-pre-wrap text-[14px] leading-6 text-ink">{q.text}</p>
+                              <p className="min-w-0 grow basis-64 whitespace-pre-wrap break-words text-[14px] leading-6 text-ink">{q.text}</p>
                             </div>
                             <div className="relative mt-2">
                               <textarea
