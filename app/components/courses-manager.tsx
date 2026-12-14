@@ -3,17 +3,24 @@
 import { useState, type FormEvent } from "react";
 import { MAX_UPLOAD_MB, type CourseInfo, type UnitInfo } from "@/lib/course-types";
 import { AlertIcon, ChevronIcon, ClipboardIcon, FileIcon, PlusIcon, SpinnerIcon, UploadIcon, XIcon } from "./icons";
-import { api, btnGhost, btnIcon, btnPrimary, btnSecondary, Hint, inputBase } from "./ui";
+import { api, btnGhost, btnIcon, btnPrimary, btnPrimarySmall, btnSecondary, card, glassBar, inputBase } from "./ui";
 import { Modal, UnitDetails } from "./unit-modal";
+import { ProgressBar, uploadAssessment, type UploadProgress } from "./upload-progress";
 
 type CoursesResponse = { courses: CourseInfo[]; id?: string };
 
 export function CoursesManager({ initialCourses }: { initialCourses: CourseInfo[] }) {
   const [courses, setCourses] = useState(initialCourses);
-  const [creating, setCreating] = useState(initialCourses.length === 0);
+  const [creating, setCreating] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const open = courses.find((c) => c.id === openId);
+
+  const onCreated = (res: CoursesResponse) => {
+    setCourses(res.courses);
+    setCreating(false);
+    if (res.id) setOpenId(res.id); // go straight to adding units
+  };
 
   async function deleteCourse(course: CourseInfo) {
     if (!confirm(`Delete ${course.name} and all its units and uploaded assessments?`)) return;
@@ -26,71 +33,110 @@ export function CoursesManager({ initialCourses }: { initialCourses: CourseInfo[
     }
   }
 
+  // First visit: one centred task, nothing else on the page.
+  if (courses.length === 0) {
+    return (
+      <main className="flex-1">
+        <div className="mx-auto w-full max-w-[980px] px-6 pb-24 pt-20 text-center">
+          <h1 className="font-display text-[48px] font-semibold leading-[1.07] tracking-[-0.01em] sm:text-[56px]">
+            Create your first course
+          </h1>
+          <p className="mx-auto mt-4 max-w-[36rem] text-[21px] leading-[1.38] text-ink-2">
+            Add the course, then its units, then upload each unit’s assessment.
+          </p>
+          <div className={`mx-auto mt-12 max-w-[480px] p-8 text-left ${card}`}>
+            <NewCourseForm onCreated={onCreated} />
+          </div>
+        </div>
+      </main>
+    );
+  }
+
   return (
-    <main className="min-h-0 flex-1 overflow-y-auto bg-page">
-      <div className="mx-auto w-full max-w-[1120px] px-6 py-8 sm:px-8">
-        <div className="flex items-center gap-3">
-          <h1 className="text-[24px] font-medium leading-8">Courses</h1>
-          <span className="font-mono text-[12px] tabular-nums text-ink-3">{courses.length}</span>
+    <main className="flex-1">
+      {/* Frosted sub-nav: the page scrolls underneath it. */}
+      <div className={`sticky top-11 z-30 ${glassBar}`}>
+        <div className="mx-auto flex h-[52px] max-w-[980px] items-center gap-3 px-6">
+          <h1 className="text-[21px] font-semibold leading-[1.19]">Courses</h1>
+          <span className="text-[14px] text-ink-3">
+            {courses.length} {courses.length === 1 ? "course" : "courses"}
+          </span>
           <button
             type="button"
-            className={`${btnPrimary} ml-auto h-9 text-[13px]`}
-            onClick={() => setCreating((c) => !c)}
-            aria-expanded={creating}
+            className={`${btnPrimarySmall} ml-auto`}
+            onClick={() => setCreating(true)}
           >
             <PlusIcon />
             New course
           </button>
         </div>
+      </div>
 
-        {creating && (
-          <NewCourseForm
-            onCreated={(res) => {
-              setCourses(res.courses);
-              setCreating(false);
-              if (res.id) setOpenId(res.id);
-            }}
-            onCancel={courses.length ? () => setCreating(false) : undefined}
-          />
-        )}
-
+      <div className="mx-auto w-full max-w-[980px] px-6 pb-24 pt-8">
         {error && (
-          <p role="alert" className="mt-4 flex items-start gap-2 text-[13px] text-negative">
+          <p role="alert" className="mb-6 flex items-start gap-2 text-[14px] text-negative">
             <AlertIcon className="mt-0.5 shrink-0" />
             {error}
           </p>
         )}
 
-        {courses.length === 0 && !creating ? (
-          <div className="mt-8">
-            <Hint>No course yet. Create one, add its units, then upload each unit’s assessment</Hint>
+        <div className={`overflow-hidden ${card}`}>
+          {/* Column headings */}
+          <div className="hidden grid-cols-[1fr_110px_150px_176px] gap-4 border-b border-line px-6 py-3 text-[12px] font-semibold text-ink-3 md:grid">
+            <span>Course</span>
+            <span>Units</span>
+            <span>Assessments</span>
+            <span className="sr-only">Actions</span>
           </div>
-        ) : (
-          <ul className="mt-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+
+          {/* One row per course. */}
+          <ul className="divide-y divide-line">
             {courses.map((c) => {
               const ready = c.units.filter((u) => u.assessment).length;
               return (
-                <li key={c.id} className="flex flex-col rounded-[12px] border border-line bg-card p-5">
-                  <div className="font-mono text-[12px] text-ink-3">{c.code}</div>
-                  <h2 className="mt-1 text-[17px] font-medium leading-6">{c.name}</h2>
-                  <p className="mt-2 font-mono text-[12px] tabular-nums text-ink-3">
-                    {c.units.length} {c.units.length === 1 ? "unit" : "units"} · {ready} with an assessment
-                  </p>
-                  <div className="mt-5 flex items-center gap-2 pt-1">
-                    <button type="button" className={`${btnSecondary} flex-1`} onClick={() => setOpenId(c.id)}>
-                      View units
-                    </button>
-                    <button type="button" className={btnGhost} onClick={() => void deleteCourse(c)}>
-                      Delete
-                    </button>
+                <li key={c.id}>
+                  <div className="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-2 px-6 py-4 md:grid-cols-[1fr_110px_150px_176px]">
+                    <div className="min-w-0">
+                      <div className="text-[12px] text-ink-3">{c.code}</div>
+                      <div className="text-[17px] font-semibold leading-[1.24]">{c.name}</div>
+                    </div>
+                    <span className="hidden text-[17px] tabular-nums md:block">
+                      {c.units.length} {c.units.length === 1 ? "unit" : "units"}
+                    </span>
+                    <span
+                      className={`hidden text-[14px] tabular-nums md:block ${
+                        c.units.length > 0 && ready === c.units.length ? "text-positive" : "text-ink-3"
+                      }`}
+                    >
+                      {c.units.length === 0 ? "—" : `${ready} of ${c.units.length} uploaded`}
+                    </span>
+                    <div className="flex items-center justify-end gap-1">
+                      <button type="button" className={btnSecondary} onClick={() => setOpenId(c.id)}>
+                        Manage units
+                      </button>
+                      <button
+                        type="button"
+                        className={btnIcon}
+                        aria-label={`Delete ${c.name}`}
+                        title="Delete course"
+                        onClick={() => void deleteCourse(c)}
+                      >
+                        <XIcon />
+                      </button>
+                    </div>
                   </div>
                 </li>
               );
             })}
           </ul>
-        )}
+        </div>
       </div>
 
+      {creating && (
+        <Modal size="sm" eyebrow="Courses" title="New course" onClose={() => setCreating(false)}>
+          <NewCourseForm onCreated={onCreated} />
+        </Modal>
+      )}
       {open && (
         <CourseUnitsModal key={open.id} course={open} onChange={setCourses} onClose={() => setOpenId(null)} />
       )}
@@ -98,13 +144,7 @@ export function CoursesManager({ initialCourses }: { initialCourses: CourseInfo[
   );
 }
 
-function NewCourseForm({
-  onCreated,
-  onCancel,
-}: {
-  onCreated: (res: CoursesResponse) => void;
-  onCancel?: () => void;
-}) {
+function NewCourseForm({ onCreated }: { onCreated: (res: CoursesResponse) => void }) {
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
@@ -130,35 +170,39 @@ function NewCourseForm({
   }
 
   return (
-    <form onSubmit={submit} className="rise mt-4 max-w-[560px] space-y-2 rounded-[12px] border border-line bg-card p-4">
-      <input
-        className={inputBase}
-        aria-label="Course code"
-        placeholder="Course code, e.g. CHC33021"
-        value={code}
-        maxLength={30}
-        onChange={(e) => setCode(e.target.value)}
-        autoFocus
-      />
-      <input
-        className={inputBase}
-        aria-label="Course name"
-        placeholder="Course name"
-        value={name}
-        maxLength={150}
-        onChange={(e) => setName(e.target.value)}
-      />
-      {error && <p className="text-[13px] text-negative">{error}</p>}
-      <div className="flex gap-2">
-        <button type="submit" className={`${btnPrimary} h-9 flex-1 text-[13px]`} disabled={busy || !code.trim() || !name.trim()}>
+    <form onSubmit={submit} className="space-y-5">
+      <label className="block">
+        <span className="mb-2 block text-[14px] font-semibold text-ink">Course code</span>
+        <input
+          className={inputBase}
+          placeholder="CHC33021"
+          value={code}
+          maxLength={30}
+          onChange={(e) => setCode(e.target.value)}
+          data-autofocus
+        />
+      </label>
+      <label className="block">
+        <span className="mb-2 block text-[14px] font-semibold text-ink">Course name</span>
+        <input
+          className={inputBase}
+          placeholder="Certificate III in Individual Support"
+          value={name}
+          maxLength={150}
+          onChange={(e) => setName(e.target.value)}
+        />
+      </label>
+      {error && (
+        <p role="alert" className="flex items-start gap-2 text-[14px] text-negative">
+          <AlertIcon className="mt-0.5 shrink-0" />
+          {error}
+        </p>
+      )}
+      <div className="flex justify-end pt-2">
+        <button type="submit" className={btnPrimary} disabled={busy || !code.trim() || !name.trim()}>
           {busy && <SpinnerIcon />}
           Create course
         </button>
-        {onCancel && (
-          <button type="button" className={btnSecondary} onClick={onCancel}>
-            Cancel
-          </button>
-        )}
       </div>
     </form>
   );
@@ -174,7 +218,8 @@ function CourseUnitsModal({
   onChange: (courses: CourseInfo[]) => void;
   onClose: () => void;
 }) {
-  const [uploading, setUploading] = useState<Set<string>>(new Set());
+  // Upload progress per unit id; a unit is uploading while it has an entry here.
+  const [uploading, setUploading] = useState<Record<string, UploadProgress>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [listError, setListError] = useState<string | null>(null);
   const [detailId, setDetailId] = useState<string | null>(null);
@@ -195,22 +240,18 @@ function CourseUnitsModal({
       setUnitError(unit.id, `This file is larger than ${MAX_UPLOAD_MB} MB. Save it without images or as a smaller PDF, then upload it again.`);
       return;
     }
-    setUploading((prev) => new Set(prev).add(unit.id));
     setUnitError(unit.id, null);
     try {
-      const form = new FormData();
-      form.append("file", file);
-      const res = await api<CoursesResponse>(`/api/courses/${course.id}/units/${unit.id}/assessment`, {
-        method: "POST",
-        body: form,
-      });
-      onChange(res.courses);
+      const courses = await uploadAssessment(`/api/courses/${course.id}/units/${unit.id}/assessment`, file, (p) =>
+        setUploading((prev) => ({ ...prev, [unit.id]: p })),
+      );
+      onChange(courses);
     } catch (err) {
       setUnitError(unit.id, err instanceof Error ? err.message : "Upload failed.");
     } finally {
       setUploading((prev) => {
-        const next = new Set(prev);
-        next.delete(unit.id);
+        const next = { ...prev };
+        delete next[unit.id];
         return next;
       });
     }
@@ -240,7 +281,7 @@ function CourseUnitsModal({
           <UnitDetails
             course={course}
             unit={detail}
-            busy={uploading.has(detail.id)}
+            progress={uploading[detail.id]}
             error={errors[detail.id]}
             onUpload={(file) => upload(detail, file)}
             onSaved={onChange}
@@ -248,20 +289,23 @@ function CourseUnitsModal({
         </div>
       ) : (
         <div>
-          <p className="mb-4 font-mono text-[12px] tabular-nums text-ink-3">
+          <p className="mb-4 text-[12px] tabular-nums text-ink-3">
             {course.units.length} {course.units.length === 1 ? "unit" : "units"} · {ready} with an assessment
           </p>
 
           {listError && (
-            <p role="alert" className="mb-3 flex items-start gap-2 text-[13px] text-negative">
+            <p role="alert" className="mb-3 flex items-start gap-2 text-[14px] text-negative">
               <AlertIcon className="mt-0.5 shrink-0" />
               {listError}
             </p>
           )}
 
-          <div className="overflow-hidden rounded-[12px] border border-line">
+          <div className="overflow-hidden rounded-[18px] border border-line">
             {course.units.length === 0 ? (
-              <div className="px-5 py-8 text-center text-[14px] text-ink-3">No units yet. Add them below</div>
+              <div className="px-6 py-10 text-center">
+                <p className="text-[17px] font-semibold">No units yet</p>
+                <p className="mt-1 text-[14px] text-ink-3">Add the first unit below.</p>
+              </div>
             ) : (
               <ul className="divide-y divide-line">
                 {course.units.map((unit, i) => (
@@ -269,7 +313,7 @@ function CourseUnitsModal({
                     key={unit.id}
                     index={i}
                     unit={unit}
-                    busy={uploading.has(unit.id)}
+                    progress={uploading[unit.id]}
                     error={errors[unit.id]}
                     onUpload={(file) => upload(unit, file)}
                     onView={() => setDetailId(unit.id)}
@@ -302,7 +346,7 @@ function CourseUnitsModal({
 function UnitRow({
   index,
   unit,
-  busy,
+  progress,
   error,
   onUpload,
   onView,
@@ -310,7 +354,7 @@ function UnitRow({
 }: {
   index: number;
   unit: UnitInfo;
-  busy: boolean;
+  progress?: UploadProgress;
   error?: string;
   onUpload: (file: File) => void;
   onView: () => void;
@@ -321,23 +365,22 @@ function UnitRow({
   return (
     <li className="px-4 py-3">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <span className="w-14 shrink-0 text-[13px] font-medium text-ink-2">Unit {index + 1}</span>
+        <span className="w-14 shrink-0 text-[14px] font-semibold text-ink-2">Unit {index + 1}</span>
         <button type="button" onClick={onView} className="group min-w-[180px] flex-1 rounded-[6px] text-left">
-          <div className="font-mono text-[12px] text-ink-3">{unit.code}</div>
+          <div className="text-[12px] text-ink-3">{unit.code}</div>
           <div className="text-[14px] text-ink underline-offset-2 group-hover:text-accent group-hover:underline">
             {unit.title}
           </div>
         </button>
 
         <div className="flex items-center gap-2">
-          {busy ? (
-            <span className="flex items-center gap-2 text-[13px] text-ink-2">
-              <SpinnerIcon className="text-accent" />
-              Scanning
-            </span>
+          {progress ? (
+            <div className="w-[300px]">
+              <ProgressBar progress={progress} />
+            </div>
           ) : a ? (
             <>
-              <span className="flex items-center gap-1.5 font-mono text-[12px] tabular-nums text-positive" title={a.fileName}>
+              <span className="flex items-center gap-1.5 text-[12px] tabular-nums text-positive" title={a.fileName}>
                 <FileIcon width={14} height={14} />
                 {a.questions.length} questions
               </span>
@@ -355,7 +398,7 @@ function UnitRow({
         </div>
       </div>
       {error && (
-        <p role="alert" className="mt-2 flex items-start gap-2 pl-[72px] text-[13px] text-negative">
+        <p role="alert" className="mt-2 flex items-start gap-2 pl-[72px] text-[14px] text-negative">
           <AlertIcon className="mt-0.5 shrink-0" />
           {error}
         </p>
@@ -418,64 +461,36 @@ function AddUnits({ onAdd }: { onAdd: (units: { code: string; title: string }[])
   const pasteValid = parsed.length > 0 && parsed.every(Boolean);
 
   return (
-    <div className="mt-4">
-      <form
-        className="flex flex-wrap items-center gap-2"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void add([{ code, title }], () => {
-            setCode("");
-            setTitle("");
-          });
-        }}
-      >
-        <div className="w-[180px] shrink-0">
-          <input
-            className={inputBase}
-            aria-label="Unit code"
-            placeholder="Unit code"
-            value={code}
-            maxLength={30}
-            onChange={(e) => setCode(e.target.value)}
-          />
-        </div>
-        <div className="min-w-[220px] flex-1">
-          <input
-            className={inputBase}
-            aria-label="Unit title"
-            placeholder="Unit title"
-            value={title}
-            maxLength={200}
-            onChange={(e) => setTitle(e.target.value)}
-          />
-        </div>
-        <button type="submit" className={`${btnPrimary} h-9 text-[13px]`} disabled={busy || !code.trim() || !title.trim()}>
-          <PlusIcon />
-          Add unit
-        </button>
-        <button type="button" className={btnGhost} aria-expanded={pasteOpen} onClick={() => setPasteOpen((o) => !o)}>
-          <ClipboardIcon className="text-ink-3" />
-          Paste list
-        </button>
-      </form>
+    <section aria-labelledby="add-unit" className="mt-8 border-t border-line pt-6">
+      <h3 id="add-unit" className="text-[17px] font-semibold">
+        Add a unit
+      </h3>
+      <p className="mt-1 text-[14px] text-ink-3">
+        After adding it, upload the unit’s assessment. It is read once for its student details and questions.
+      </p>
 
-      {pasteOpen && (
-        <div className="rise mt-3 rounded-[10px] border border-line bg-card p-3">
-          <label htmlFor="paste-units" className="text-[13px] font-medium">
-            One unit per line: code, then title
+      {pasteOpen ? (
+        <div className="mt-4">
+          <label className="block">
+            <span className="mb-2 block text-[14px] font-semibold">One unit per line: code, then title</span>
+            <textarea
+              rows={5}
+              value={pasteText}
+              onChange={(e) => setPasteText(e.target.value)}
+              placeholder={"CHCDIV001 Work with diverse people\nCHCCCS031 Provide individualised support"}
+              className="w-full rounded-[11px] border border-line-strong bg-card px-4 py-3 text-[17px] leading-[1.47] placeholder:text-ink-3 focus:border-accent-hover focus:outline-none"
+            />
           </label>
-          <textarea
-            id="paste-units"
-            rows={5}
-            value={pasteText}
-            onChange={(e) => setPasteText(e.target.value)}
-            placeholder={"CHCDIV001 Work with diverse people\nCHCCCS031 Provide individualised support"}
-            className="mt-2 w-full rounded-[8px] border border-line-strong bg-page p-2.5 font-mono text-[12px] leading-5 placeholder:text-ink-3/60 focus:border-accent focus:outline-none"
-          />
-          <div className="mt-2 flex items-center gap-2">
+          {!pasteValid && pasteText.trim() && (
+            <p className="mt-2 text-[14px] text-negative">Each line needs a code and a title</p>
+          )}
+          <div className="mt-4 flex items-center justify-end gap-2">
+            <button type="button" className={btnGhost} onClick={() => setPasteOpen(false)}>
+              Add one unit instead
+            </button>
             <button
               type="button"
-              className={`${btnPrimary} h-9 text-[13px]`}
+              className={btnPrimary}
               disabled={busy || !pasteValid}
               onClick={() =>
                 void add(parsed as { code: string; title: string }[], () => {
@@ -484,17 +499,63 @@ function AddUnits({ onAdd }: { onAdd: (units: { code: string; title: string }[])
                 })
               }
             >
+              {busy && <SpinnerIcon />}
               Add {pasteValid ? parsed.length : ""} units
             </button>
-            {!pasteValid && pasteText.trim() && (
-              <span className="text-[12px] text-ink-3">Each line needs a code and a title</span>
-            )}
           </div>
         </div>
+      ) : (
+        <form
+          className="mt-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void add([{ code, title }], () => {
+              setCode("");
+              setTitle("");
+            });
+          }}
+        >
+          <div className="grid gap-4 sm:grid-cols-[180px_1fr]">
+            <label className="block">
+              <span className="mb-2 block text-[14px] font-semibold">Unit code</span>
+              <input
+                className={inputBase}
+                placeholder="CHCDIV001"
+                value={code}
+                maxLength={30}
+                onChange={(e) => setCode(e.target.value)}
+              />
+            </label>
+            <label className="block">
+              <span className="mb-2 block text-[14px] font-semibold">Unit title</span>
+              <input
+                className={inputBase}
+                placeholder="Work with diverse people"
+                value={title}
+                maxLength={200}
+                onChange={(e) => setTitle(e.target.value)}
+              />
+            </label>
+          </div>
+          <div className="mt-4 flex items-center justify-end gap-2">
+            <button type="button" className={btnGhost} onClick={() => setPasteOpen(true)}>
+              <ClipboardIcon />
+              Paste a list instead
+            </button>
+            <button type="submit" className={btnPrimary} disabled={busy || !code.trim() || !title.trim()}>
+              {busy ? <SpinnerIcon /> : <PlusIcon />}
+              Add unit
+            </button>
+          </div>
+        </form>
       )}
 
-      {error && <p className="mt-2 text-[13px] text-negative">{error}</p>}
-      {!error && <div className="mt-6"><Hint>Upload one assessment per unit. It is scanned once for its student fields and questions</Hint></div>}
-    </div>
+      {error && (
+        <p role="alert" className="mt-3 flex items-start gap-2 text-[14px] text-negative">
+          <AlertIcon className="mt-0.5 shrink-0" />
+          {error}
+        </p>
+      )}
+    </section>
   );
 }

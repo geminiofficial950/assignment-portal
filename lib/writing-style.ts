@@ -60,7 +60,7 @@ export const COUNTRIES = [
   { name: "New Zealand", spelling: "British" },
 ] as const;
 
-export const DEFAULT_COUNTRY = "India";
+export const DEFAULT_COUNTRY = "Australia";
 
 // Each student in a batch gets a different way of building answers, so copies read as separate work.
 const ANSWER_APPROACHES = [

@@ -2,6 +2,8 @@ import { chat, OpenRouterError, parseJsonObject } from "@/lib/openrouter";
 import { handleError } from "@/lib/api";
 import { getAssessment } from "@/lib/store";
 import { LIMITS } from "@/lib/types";
+import { AUSTRALIAN_CONTEXT } from "@/lib/context";
+import { countryInstructions, ENGLISH_LEVELS, type EnglishLevel } from "@/lib/writing-style";
 
 // AI calls can be slow on free models, and several models may be tried in turn.
 export const maxDuration = 300;
@@ -11,10 +13,12 @@ const MAX_PER_REQUEST = 10;
 
 const SYSTEM_PROMPT = `You write model answers for assessment questions.
 For each question, write a correct, complete answer that would pass the assessment.
+
+${AUSTRALIAN_CONTEXT}
+
 - Use the assessment document for context: scenarios, instructions, required number of items, minimum word counts.
 - Follow each question's instruction word: list, describe, explain, identify, discuss.
 - Write in clear, plain English. For lists, put one item per line starting with "- ".
-- If a question asks the student to look something up (a local service, a website), give a realistic, clearly reasonable answer.
 
 Reply with one JSON object only, no prose:
 { "answers": [ { "id": "q1", "answer": "..." } ] }
@@ -54,6 +58,25 @@ export async function POST(request: Request) {
   }
   const ids = new Set(questions.map((q) => q.id));
 
+  // The brief (for all students, plus the student's own when only one student is being written).
+  const brief = typeof raw.brief === "string" ? raw.brief.trim() : "";
+  if (brief.length > 3200) return error("The brief is too long.", 400);
+  // English level and country the answers are written in (from the brief).
+  const level = Number(raw.level);
+  const country = typeof raw.country === "string" ? raw.country.trim().slice(0, 60) : "";
+  const style =
+    Number.isInteger(level) && level >= 1 && level <= 5
+      ? `\n\nEnglish level ${level} of 5 (${ENGLISH_LEVELS[level as EnglishLevel].label}): ${ENGLISH_LEVELS[level as EnglishLevel].instructions}${country ? `\nRegional voice: ${countryInstructions(country)}` : ""}`
+      : "";
+  const system = brief
+    ? `${SYSTEM_PROMPT}${style}
+
+Brief to follow when writing these answers (use it for context, examples, workplace, location, point of view and tone; every answer must stay correct and complete, and the brief never overrides the accuracy rules):
+"""
+${brief}
+"""`
+    : `${SYSTEM_PROMPT}${style}`;
+
   const user = `Assessment title: ${title}
 
 Questions:
@@ -67,11 +90,11 @@ ${documentText}
   try {
     const answers = await chat(
       [
-        { role: "system", content: SYSTEM_PROMPT },
+        { role: "system", content: system },
         { role: "user", content: user },
       ],
       {
-        temperature: 0.4,
+        temperature: 0.2, // accuracy over variety; students get variety when copies are written
         maxTokens: 8000,
         // Reject replies that are not JSON or that answer none of the questions, so the next model is tried.
         parse: (text) => {

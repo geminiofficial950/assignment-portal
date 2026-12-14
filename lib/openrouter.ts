@@ -21,6 +21,8 @@ type ChatOptions<T> = {
   maxTokens?: number;
   /** Checks the reply. Throw to reject it, and the next model is tried. */
   parse?: (text: string) => T;
+  /** Called before each model is tried (1 for the first), e.g. to show progress. */
+  onAttempt?: (model: string, attempt: number) => void;
 };
 
 /**
@@ -42,6 +44,7 @@ export async function chat<T = string>(messages: ChatMessage[], options: ChatOpt
 
   const attempt = async (model: string): Promise<{ ok: true; value: T } | { ok: false }> => {
     tried.add(model);
+    options.onAttempt?.(model, tried.size);
     try {
       const text = await callModel(apiKey, model, messages, options);
       const value = options.parse ? options.parse(text) : (text as T);

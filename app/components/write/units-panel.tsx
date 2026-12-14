@@ -3,7 +3,9 @@
 import type { UnitInfo } from "@/lib/course-types";
 import { LIMITS } from "@/lib/types";
 import { AlertIcon, ChevronIcon, RetryIcon, SpinnerIcon } from "../icons";
+import { useState } from "react";
 import { btnGhost, btnPrimary } from "../ui";
+import { ProgressBar } from "../upload-progress";
 
 export type ReadyUnit = UnitInfo & { assessment: NonNullable<UnitInfo["assessment"]> };
 export const answerKey = (unitId: string, questionId: string) => `${unitId}:${questionId}`;
@@ -39,11 +41,26 @@ export function UnitsPanel({
   );
   const total = units.reduce((n, u) => n + u.assessment.questions.length, 0);
 
-  async function writeAllMissing() {
-    for (const u of units) {
-      const ids = u.assessment.questions.filter((q) => !answers[answerKey(u.id, q.id)]?.trim()).map((q) => q.id);
-      if (ids.length) await onWrite(u.id, ids, false);
+  // Progress of a "write answers" run: how many questions were missing when it started.
+  const [job, setJob] = useState<{ startMissing: number; count: number } | null>(null);
+  const jobDone = job ? Math.min(job.count, Math.max(0, job.startMissing - missing.length)) : 0;
+
+  async function runJob(count: number, work: () => Promise<void>) {
+    setJob({ startMissing: missing.length, count });
+    try {
+      await work();
+    } finally {
+      setJob(null);
     }
+  }
+
+  async function writeAllMissing() {
+    await runJob(missing.length, async () => {
+      for (const u of units) {
+        const ids = u.assessment.questions.filter((q) => !answers[answerKey(u.id, q.id)]?.trim()).map((q) => q.id);
+        if (ids.length) await onWrite(u.id, ids, false);
+      }
+    });
   }
 
   const toggle = (id: string) => {
@@ -54,10 +71,10 @@ export function UnitsPanel({
   };
 
   return (
-    <div className="mx-auto w-full max-w-[820px]">
+    <div>
       <div className="mb-2 flex flex-wrap items-center gap-3">
-        <h2 className="text-[17px] font-medium">Questions</h2>
-        <span className="font-mono text-[12px] tabular-nums text-ink-3">
+        <h2 className="text-[17px] font-semibold">Questions</h2>
+        <span className="text-[12px] tabular-nums text-ink-3">
           {total - missing.length} of {total} answered · {units.length} {units.length === 1 ? "unit" : "units"}
         </span>
         <div className="ml-auto flex items-center gap-1">
@@ -88,10 +105,18 @@ export function UnitsPanel({
           </button>
         </div>
       </div>
-      <p className="mb-6 max-w-[44rem] text-[14px] leading-6 text-ink-3">
-        The AI writes an answer for each question. Check or edit them if you like. Every student gets these answers
-        rewritten in their own words, so no two copies read the same. Questions left blank stay blank in the copies
-      </p>
+      <p className="mb-6 text-[14px] text-ink-3">Questions left blank stay blank in the copies.</p>
+      {job && job.count > 1 && (
+        <div className="mb-6 rounded-[18px] border border-line bg-white/60 px-5 py-4">
+          <ProgressBar
+            progress={{
+              // Answers arrive a few at a time; show a little movement before the first ones land.
+              percent: Math.max(4, (jobDone / job.count) * 100),
+              label: `Writing answers · ${jobDone} of ${job.count} done`,
+            }}
+          />
+        </div>
+      )}
 
       <div className="space-y-3">
         {units.map((u) => {
@@ -101,7 +126,7 @@ export function UnitsPanel({
           const unitBusy = qs.some((q) => answering.has(answerKey(u.id, q.id)));
           const unitMissing = qs.filter((q) => !answers[answerKey(u.id, q.id)]?.trim()).map((q) => q.id);
           return (
-            <section key={u.id} className="overflow-hidden rounded-[12px] border border-line bg-card">
+            <section key={u.id} className="overflow-hidden rounded-[18px] border border-line bg-white/60">
               <h3>
                 <button
                   type="button"
@@ -113,12 +138,12 @@ export function UnitsPanel({
                     className={`shrink-0 text-ink-3 transition-transform duration-200 ease-out ${open ? "" : "-rotate-90"}`}
                   />
                   <span className="min-w-0 flex-1">
-                    <span className="font-mono text-[12px] text-ink-3">{u.code}</span>
-                    <span className="block truncate text-[15px] font-medium text-ink">{u.title}</span>
+                    <span className="text-[12px] text-ink-3">{u.code}</span>
+                    <span className="block truncate text-[17px] font-semibold text-ink">{u.title}</span>
                   </span>
                   {unitBusy && <SpinnerIcon className="shrink-0 text-accent" />}
                   <span
-                    className={`shrink-0 font-mono text-[12px] tabular-nums ${
+                    className={`shrink-0 text-[12px] tabular-nums ${
                       qs.length > 0 && answered === qs.length ? "text-positive" : "text-ink-3"
                     }`}
                   >
@@ -128,7 +153,7 @@ export function UnitsPanel({
               </h3>
 
               {open && (
-                <div className="border-t border-line bg-page/60 px-4 pb-4 pt-3">
+                <div className="border-t border-line bg-pearl/60 px-4 pb-4 pt-3">
                   <div className="mb-3 flex flex-wrap items-center gap-2">
                     <span className="text-[12px] text-ink-3">
                       Fields: {u.assessment.fields.map((f) => f.label).join(", ")}
@@ -138,7 +163,7 @@ export function UnitsPanel({
                         type="button"
                         className={`${btnGhost} ml-auto`}
                         disabled={disabled || unitBusy || unitMissing.length === 0}
-                        onClick={() => void onWrite(u.id, unitMissing, false)}
+                        onClick={() => void runJob(unitMissing.length, () => onWrite(u.id, unitMissing, false))}
                       >
                         {unitBusy ? <SpinnerIcon className="text-accent" /> : <RetryIcon className="text-ink-3" />}
                         {unitMissing.length === 0 ? "Unit answered" : `Write ${unitMissing.length} answers for this unit`}
@@ -147,14 +172,14 @@ export function UnitsPanel({
                   </div>
 
                   {answerErrors[u.id] && (
-                    <p role="alert" className="mb-3 flex items-start gap-2 text-[13px] leading-5 text-negative">
+                    <p role="alert" className="mb-3 flex items-start gap-2 text-[14px] leading-5 text-negative">
                       <AlertIcon className="mt-0.5 shrink-0" />
                       {answerErrors[u.id]}
                     </p>
                   )}
 
                   {qs.length === 0 ? (
-                    <p className="text-[13px] text-ink-3">
+                    <p className="text-[14px] text-ink-3">
                       No separate questions were found in this assessment. The AI answers it straight from the document
                     </p>
                   ) : (
@@ -164,9 +189,9 @@ export function UnitsPanel({
                         const value = answers[key] ?? "";
                         const isBusy = answering.has(key);
                         return (
-                          <li key={q.id} className="rounded-[10px] border border-line bg-card p-3">
+                          <li key={q.id} className="rounded-[18px] border border-line bg-white/70 p-3">
                             <div className="flex items-start gap-3">
-                              <span className="mt-0.5 min-w-10 font-mono text-[12px] tabular-nums text-accent">
+                              <span className="mt-0.5 min-w-10 text-[12px] tabular-nums text-accent">
                                 {q.number}
                               </span>
                               <p className="flex-1 whitespace-pre-wrap text-[14px] leading-6 text-ink">{q.text}</p>
@@ -185,11 +210,11 @@ export function UnitsPanel({
                                 }
                                 onChange={(e) => setAnswer(key, e.target.value)}
                                 onBlur={() => onAnswerBlur(u.id)}
-                                className="w-full resize-y rounded-[8px] border border-line-strong bg-page px-3 py-2 pr-28 text-[14px] leading-6 placeholder:text-ink-3/70 transition-colors duration-150 focus:border-accent focus:bg-card focus:outline-none disabled:opacity-60"
+                                className="w-full resize-y rounded-[11px] border border-line-strong bg-pearl px-3 py-2 pr-28 text-[14px] leading-6 placeholder:text-ink-3/70 transition-colors duration-150 focus:border-accent focus:bg-card focus:outline-none disabled:opacity-60"
                               />
                               <button
                                 type="button"
-                                className="absolute right-2 top-2 inline-flex h-7 items-center gap-1.5 rounded-[6px] border border-line-strong bg-card px-2 text-[12px] font-medium text-ink-2 transition-colors duration-150 hover:bg-raised hover:text-ink disabled:pointer-events-none disabled:opacity-50"
+                                className="absolute right-2 top-2 inline-flex h-7 items-center gap-1.5 rounded-[6px] border border-line-strong bg-card px-2 text-[12px] font-semibold text-ink-2 transition-colors duration-150 hover:bg-raised hover:text-ink disabled:pointer-events-none disabled:opacity-50"
                                 disabled={disabled || isBusy}
                                 onClick={() => void onWrite(u.id, [q.id], true)}
                               >

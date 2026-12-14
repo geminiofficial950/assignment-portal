@@ -1,13 +1,22 @@
 // Client-side DOCX/ZIP export. Libraries load on demand so they stay out of the first page load.
-import { parseMarkdown, type Inline } from "./markdown";
+import { parseMarkdown, SIGNATURE_TOKEN, type Inline } from "./markdown";
 
 /** `folder` puts the file in a folder inside the zip, e.g. one folder per student. */
-export type ExportItem = { fileName: string; markdown: string; folder?: string };
+export type ExportItem = { fileName: string; markdown: string; folder?: string; signature?: string };
 
-export async function markdownToDocxBlob(markdown: string): Promise<Blob> {
-  const { Document, HeadingLevel, Packer, Paragraph, TextRun } = await import("docx");
+export async function markdownToDocxBlob(markdown: string, signature?: string): Promise<Blob> {
+  const { Document, HeadingLevel, ImageRun, Packer, Paragraph, TextRun } = await import("docx");
 
-  const runs = (content: Inline[]) => content.map((c) => new TextRun({ text: c.text, bold: c.bold }));
+  // Text runs, with the signature placeholder swapped for the signature image (180×60 px).
+  const runs = (content: Inline[]) =>
+    content.flatMap((c) =>
+      c.text.split(SIGNATURE_TOKEN).flatMap((part, i) => [
+        ...(i > 0 && signature
+          ? [new ImageRun({ type: "png", data: signature, transformation: { width: 180, height: 60 } })]
+          : []),
+        ...(part ? [new TextRun({ text: part, bold: c.bold })] : []),
+      ]),
+    );
   const headingLevels = [HeadingLevel.TITLE, HeadingLevel.HEADING_1, HeadingLevel.HEADING_2] as const;
 
   const children = parseMarkdown(markdown).flatMap((block) => {
@@ -35,7 +44,7 @@ export async function markdownToDocxBlob(markdown: string): Promise<Blob> {
 }
 
 export async function downloadDocx(item: ExportItem) {
-  saveBlob(await markdownToDocxBlob(item.markdown), `${item.fileName}.docx`);
+  saveBlob(await markdownToDocxBlob(item.markdown, item.signature), `${item.fileName}.docx`);
 }
 
 export async function downloadZip(items: ExportItem[], zipName: string) {
@@ -47,7 +56,7 @@ export async function downloadZip(items: ExportItem[], zipName: string) {
     let name = `${base}.docx`;
     for (let n = 2; used.has(name); n++) name = `${base} (${n}).docx`;
     used.add(name);
-    zip.file(name, await markdownToDocxBlob(item.markdown));
+    zip.file(name, await markdownToDocxBlob(item.markdown, item.signature));
   }
   saveBlob(await zip.generateAsync({ type: "blob" }), `${zipName}.zip`);
 }

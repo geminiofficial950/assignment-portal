@@ -1,21 +1,31 @@
 "use client";
 
-// Shared controls. Graphite chrome, one ink-blue accent, sizes on a 4px grid.
-import { useRef, useState, type ReactNode } from "react";
-import { ChevronIcon } from "./icons";
+// Shared controls, following the Apple design analysis: pill actions in one blue,
+// 44px touch targets, 18px cards with a hairline border, press state scale(0.95).
+import type { CSSProperties, ReactNode } from "react";
+import { CheckIcon, ChevronIcon } from "./icons";
 
-export const btnPrimary =
-  "inline-flex h-10 items-center justify-center gap-2 rounded-[8px] bg-accent px-4 text-[14px] font-medium text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] transition-[background-color,transform] duration-150 ease-out hover:bg-accent-hover active:scale-[0.98] disabled:pointer-events-none disabled:opacity-45";
-export const btnSecondary =
-  "inline-flex h-9 items-center justify-center gap-2 rounded-[8px] border border-line-strong bg-card px-3 text-[13px] font-medium text-ink transition-colors duration-150 hover:bg-raised disabled:pointer-events-none disabled:opacity-45";
-export const btnGhost =
-  "inline-flex h-8 items-center gap-2 rounded-[6px] px-2 text-[13px] text-ink-2 transition-colors duration-150 hover:bg-raised hover:text-ink disabled:pointer-events-none disabled:opacity-45";
-export const btnIcon =
-  "inline-flex size-7 shrink-0 items-center justify-center rounded-[6px] text-ink-3 transition-colors duration-150 hover:bg-raised hover:text-ink disabled:pointer-events-none disabled:opacity-40";
+const press = "transition-[background-color,color,border-color,transform] duration-150 active:scale-95";
+
+/** Primary action: blue pill. */
+export const btnPrimary = `inline-flex h-11 items-center justify-center gap-2 rounded-full bg-accent px-[22px] text-[17px] text-white hover:bg-accent-hover disabled:pointer-events-none disabled:opacity-40 ${press}`;
+/** Small primary pill, for bars and toolbars. */
+export const btnPrimarySmall = `inline-flex h-8 items-center justify-center gap-1.5 rounded-full bg-accent px-4 text-[14px] text-white hover:bg-accent-hover disabled:pointer-events-none disabled:opacity-40 ${press}`;
+/** Secondary action: blue outline pill. */
+export const btnSecondary = `inline-flex h-9 items-center justify-center gap-2 rounded-full border border-accent bg-card px-4 text-[14px] text-accent hover:bg-accent-soft disabled:pointer-events-none disabled:opacity-40 ${press}`;
+/** Quiet action: blue text link. */
+export const btnGhost = `inline-flex h-9 items-center gap-1.5 rounded-full px-3 text-[14px] text-accent hover:bg-accent-soft disabled:pointer-events-none disabled:opacity-40 ${press}`;
+/** Circular icon button. */
+export const btnIcon = `inline-flex size-9 shrink-0 items-center justify-center rounded-full text-ink-3 hover:bg-raised hover:text-ink disabled:pointer-events-none disabled:opacity-40 ${press}`;
 export const inputBase =
-  "h-9 w-full rounded-[8px] border border-line-strong bg-card px-3 text-[14px] text-ink placeholder:text-ink-3/70 transition-colors duration-150 hover:border-ink-3/40 focus:border-accent focus:outline-none disabled:opacity-45";
+  "h-11 w-full rounded-[11px] border border-line-strong bg-card px-4 text-[17px] text-ink placeholder:text-ink-3 transition-colors duration-150 focus:border-accent-hover focus:outline-none disabled:opacity-40";
 const selectBase =
-  "h-9 w-full appearance-none rounded-[8px] border border-line-strong bg-card pl-3 pr-8 text-[14px] text-ink transition-colors duration-150 hover:border-ink-3/40 focus:border-accent focus:outline-none disabled:opacity-45";
+  "h-11 w-full appearance-none rounded-[11px] border border-line-strong bg-card pl-4 pr-10 text-[17px] text-ink transition-colors duration-150 focus:border-accent-hover focus:outline-none disabled:opacity-40";
+/** Glass card: translucent white with a strong blur, hairline border, 18px radius, no shadow. */
+export const card =
+  "rounded-[18px] border border-black/[0.06] bg-white/70 backdrop-blur-2xl backdrop-saturate-[1.8]";
+/** Frosted bar (Apple sub-nav): parchment at 80% with blur; content scrolls underneath. */
+export const glassBar = "border-b border-black/[0.06] bg-[rgba(245,245,247,0.8)] backdrop-blur-xl backdrop-saturate-[1.8]";
 
 export function SelectBox({
   id,
@@ -46,42 +56,13 @@ export function SelectBox({
       >
         {children}
       </select>
-      <ChevronIcon className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-3" />
+      <ChevronIcon className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 text-ink-3" />
     </div>
   );
 }
 
-export function Section({
-  index,
-  title,
-  meta,
-  children,
-}: {
-  index: number;
-  title: string;
-  meta?: string;
-  children: ReactNode;
-}) {
-  return (
-    <section aria-labelledby={`section-${index}`}>
-      <div className="mb-3 flex items-baseline gap-2">
-        <span className="font-mono text-[12px] tabular-nums text-ink-3">{index}</span>
-        <h2 id={`section-${index}`} className="text-[14px] font-medium">
-          {title}
-        </h2>
-        {meta && <span className="ml-auto font-mono text-[12px] tabular-nums text-ink-3">{meta}</span>}
-      </div>
-      {children}
-    </section>
-  );
-}
-
 export function Hint({ children }: { children: ReactNode }) {
-  return (
-    <p className="rounded-[10px] border border-dashed border-line-strong px-4 py-3 text-[13px] leading-5 text-ink-3">
-      {children}
-    </p>
-  );
+  return <p className="rounded-[18px] bg-pearl px-5 py-4 text-[14px] leading-5 text-ink-3">{children}</p>;
 }
 
 export function TabButton({
@@ -99,10 +80,8 @@ export function TabButton({
       role="tab"
       aria-selected={selected}
       onClick={onClick}
-      className={`inline-flex h-8 items-center gap-2 rounded-[6px] px-3 text-[13px] transition-colors duration-150 ${
-        selected
-          ? "bg-card font-medium text-ink shadow-[0_1px_2px_rgba(0,0,0,0.06)]"
-          : "text-ink-2 hover:bg-raised hover:text-ink"
+      className={`inline-flex h-9 items-center gap-2 rounded-full px-4 text-[14px] ${press} ${
+        selected ? "bg-ink text-white" : "text-ink-2 hover:bg-raised"
       }`}
     >
       {children}
@@ -110,6 +89,11 @@ export function TabButton({
   );
 }
 
+/**
+ * Option tiles, like Apple's configurator: equal rounded tiles with a title and a detail line.
+ * Hover darkens the border; the chosen tile gets a 2px blue border and a check that fades in.
+ * Borders are drawn with inset box-shadows so nothing shifts when the selection changes.
+ */
 export function Segmented<T extends string>({
   value,
   onChange,
@@ -118,11 +102,16 @@ export function Segmented<T extends string>({
 }: {
   value: T;
   onChange: (v: T) => void;
-  options: { value: T; label: string }[];
+  options: { value: T; label: string; detail?: string }[];
   label: string;
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className="inline-flex gap-1 rounded-[8px] bg-raised p-1">
+    <div
+      role="radiogroup"
+      aria-label={label}
+      className="grid grid-cols-2 gap-3 sm:[grid-template-columns:repeat(var(--tiles),minmax(0,1fr))]"
+      style={{ "--tiles": options.length } as CSSProperties}
+    >
       {options.map((o) => {
         const active = o.value === value;
         return (
@@ -132,71 +121,25 @@ export function Segmented<T extends string>({
             role="radio"
             aria-checked={active}
             onClick={() => onChange(o.value)}
-            className={`h-7 rounded-[6px] px-3 text-[13px] transition-colors duration-150 ${
-              active ? "bg-card font-medium text-ink shadow-[0_1px_2px_rgba(0,0,0,0.08)]" : "text-ink-2 hover:text-ink"
+            className={`relative flex min-h-[96px] flex-col justify-end rounded-[18px] bg-card px-5 pb-4 pt-5 text-left transition-[box-shadow,transform] duration-200 ease-out active:scale-[0.98] ${
+              active
+                ? "shadow-[inset_0_0_0_2px_#0071e3]"
+                : "shadow-[inset_0_0_0_1px_#d2d2d7] hover:shadow-[inset_0_0_0_1px_#86868b]"
             }`}
           >
-            {o.label}
+            <span
+              aria-hidden="true"
+              className={`absolute right-4 top-4 flex size-5 items-center justify-center rounded-full bg-accent-hover text-white transition-[opacity,transform] duration-200 ease-out ${
+                active ? "scale-100 opacity-100" : "scale-75 opacity-0"
+              }`}
+            >
+              <CheckIcon width={12} height={12} strokeWidth={2.5} />
+            </span>
+            <span className="block text-[17px] font-semibold leading-[1.24] text-ink">{o.label}</span>
+            {o.detail && <span className="mt-1 block text-[14px] leading-[1.29] text-ink-3">{o.detail}</span>}
           </button>
         );
       })}
-    </div>
-  );
-}
-
-export const PANEL_DEFAULT = 460;
-const PANEL_MIN = 360;
-/** The right side keeps at least this much room. */
-const PREVIEW_MIN = 420;
-
-/** Drag the border between the panels to resize. Arrow keys work too; double-click resets. */
-export function ResizeHandle({ width, onChange }: { width: number; onChange: (w: number) => void }) {
-  const drag = useRef<{ startX: number; startW: number } | null>(null);
-  const [active, setActive] = useState(false);
-
-  const clamp = (w: number) =>
-    Math.round(Math.min(Math.max(w, PANEL_MIN), Math.max(PANEL_MIN, window.innerWidth - PREVIEW_MIN)));
-  const stop = () => {
-    drag.current = null;
-    setActive(false);
-  };
-
-  return (
-    <div
-      role="separator"
-      aria-orientation="vertical"
-      aria-label="Resize panel"
-      aria-valuenow={width}
-      aria-valuemin={PANEL_MIN}
-      tabIndex={0}
-      title="Drag to resize, double-click to reset"
-      className="group absolute inset-y-0 -right-1.5 z-10 hidden w-3 cursor-col-resize touch-none select-none lg:block"
-      onPointerDown={(e) => {
-        e.preventDefault();
-        e.currentTarget.setPointerCapture(e.pointerId);
-        drag.current = { startX: e.clientX, startW: width };
-        setActive(true);
-      }}
-      onPointerMove={(e) => {
-        if (drag.current) onChange(clamp(drag.current.startW + e.clientX - drag.current.startX));
-      }}
-      onPointerUp={stop}
-      onPointerCancel={stop}
-      onDoubleClick={() => onChange(PANEL_DEFAULT)}
-      onKeyDown={(e) => {
-        const step = e.shiftKey ? 80 : 20;
-        if (e.key === "ArrowLeft") onChange(clamp(width - step));
-        else if (e.key === "ArrowRight") onChange(clamp(width + step));
-        else return;
-        e.preventDefault();
-      }}
-    >
-      <span
-        aria-hidden="true"
-        className={`absolute inset-y-0 left-1/2 w-0.5 -translate-x-1/2 transition-colors duration-150 group-hover:bg-accent/60 group-focus-visible:bg-accent ${
-          active ? "bg-accent" : "bg-transparent"
-        }`}
-      />
     </div>
   );
 }

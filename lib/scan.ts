@@ -33,7 +33,12 @@ export type ScanResult = {
 };
 
 /** Checks the file, extracts its text and scans it. Throws OpenRouterError with a user-facing message. */
-export async function scanAssessment(file: File): Promise<ScanResult> {
+/** Progress events while scanning, sent to the browser as they happen. */
+export type ScanProgress =
+  | { stage: "reading" }
+  | { stage: "scanning"; chars: number; attempt: number };
+
+export async function scanAssessment(file: File, onProgress?: (p: ScanProgress) => void): Promise<ScanResult> {
   if (file.size === 0) throw new OpenRouterError("The file is empty.", 400);
   if (file.size > MAX_UPLOAD_BYTES) throw new OpenRouterError(`The file is larger than ${MAX_UPLOAD_MB} MB. Save it without images or as a smaller PDF, then try again.`, 413);
   const kind = detectKind(file.name);
@@ -41,6 +46,7 @@ export async function scanAssessment(file: File): Promise<ScanResult> {
 
   let text: string;
   try {
+    onProgress?.({ stage: "reading" });
     text = await extractDocumentText(file, kind);
   } catch {
     throw new OpenRouterError(
@@ -64,7 +70,12 @@ export async function scanAssessment(file: File): Promise<ScanResult> {
       { role: "system", content: SYSTEM_PROMPT },
       { role: "user", content: `Document:\n"""\n${documentText}\n"""` },
     ],
-    { temperature: 0, maxTokens: 12000, parse: parseJsonObject },
+    {
+      temperature: 0,
+      maxTokens: 12000,
+      parse: parseJsonObject,
+      onAttempt: (_model, attempt) => onProgress?.({ stage: "scanning", chars: documentText.length, attempt }),
+    },
   );
 
   return {
