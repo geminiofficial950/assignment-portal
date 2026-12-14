@@ -1,27 +1,35 @@
 @import "tailwindcss";
 
-/* Neutral graphite chrome, one ink-blue accent. The paper sheet is the only warm, rich surface. */
+/*
+ * Design tokens from the Apple design analysis (getdesign.md/apple):
+ * white and parchment surfaces, near-black ink, one blue for everything interactive,
+ * pill buttons, 18px cards with a hairline border, no shadows on cards or buttons.
+ */
 @theme {
-  --color-page: #fafafa;
-  --color-card: #ffffff;
-  --color-raised: #f4f4f5;
-  --color-desk: #ececee;
-  --color-ink: #171717;
-  --color-ink-2: #525252;
-  --color-ink-3: #737373;
-  --color-line: rgb(23 23 23 / 0.08);
-  --color-line-strong: rgb(23 23 23 / 0.14);
-  --color-accent: #2b59c3;
-  --color-accent-hover: #2349a3;
-  --color-accent-soft: rgb(43 89 195 / 0.08);
-  --color-sheet: #fffefb;
-  --color-margin: #d0584b;
-  --color-positive: #16794a;
+  --color-page: #f5f5f7; /* canvas-parchment: app background */
+  --color-card: #ffffff; /* canvas */
+  --color-raised: #f0f0f0; /* divider-soft: hover and subtle fills */
+  --color-desk: #f5f5f7;
+  --color-pearl: #fafafc; /* surface-pearl */
+  --color-chip: #d2d2d7; /* surface-chip */
+  --color-ink: #1d1d1f;
+  --color-ink-2: #333333; /* ink-muted-80 */
+  --color-ink-3: #7a7a7a; /* ink-muted-48 */
+  --color-line: rgb(0 0 0 / 0.08);
+  --color-line-strong: #d2d2d7;
+  --color-hairline: #e0e0e0;
+  --color-accent: #0066cc; /* primary, the only interactive color */
+  --color-accent-hover: #0071e3; /* primary-focus */
+  --color-accent-soft: rgb(0 102 204 / 0.08);
+  --color-sheet: #ffffff;
+  --color-margin: #e0e0e0;
+  --color-positive: #1d7a3a;
   --color-negative: #c4302b;
 
-  --font-sans: var(--font-geist), ui-sans-serif, system-ui, sans-serif;
-  --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
-  --font-serif: var(--font-newsreader), ui-serif, Georgia, serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", var(--font-inter), system-ui, sans-serif;
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", var(--font-inter), system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --font-serif: var(--font-sans);
 
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -30,10 +38,13 @@ body {
   background: var(--color-page);
   color: var(--color-ink);
   font-family: var(--font-sans);
+  font-size: 17px;
+  line-height: 1.47;
+  letter-spacing: -0.022em;
 }
 
 :focus-visible {
-  outline: 2px solid var(--color-accent);
+  outline: 2px solid var(--color-accent-hover);
   outline-offset: 2px;
 }
 
@@ -49,11 +60,57 @@ body {
 }
 
 .rise {
-  animation: rise 400ms var(--ease-out) both;
+  animation: rise 300ms var(--ease-out) both;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .rise {
     animation: none;
+  }
+}
+
+/* Popups open like Apple's sheets: a small scale-up and fade, with the page blurring behind. */
+dialog.modal {
+  opacity: 0;
+  transform: translateY(8px) scale(0.96);
+  transition:
+    opacity 240ms var(--ease-out),
+    transform 320ms var(--ease-out),
+    overlay 320ms allow-discrete,
+    display 320ms allow-discrete;
+}
+dialog.modal[open] {
+  opacity: 1;
+  transform: none;
+}
+@starting-style {
+  dialog.modal[open] {
+    opacity: 0;
+    transform: translateY(8px) scale(0.96);
+  }
+}
+dialog.modal::backdrop {
+  background: rgb(0 0 0 / 0);
+  backdrop-filter: blur(0);
+  transition:
+    background 320ms var(--ease-out),
+    backdrop-filter 320ms var(--ease-out),
+    overlay 320ms allow-discrete,
+    display 320ms allow-discrete;
+}
+dialog.modal[open]::backdrop {
+  background: rgb(0 0 0 / 0.25);
+  backdrop-filter: blur(6px);
+}
+@starting-style {
+  dialog.modal[open]::backdrop {
+    background: rgb(0 0 0 / 0);
+    backdrop-filter: blur(0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  dialog.modal,
+  dialog.modal::backdrop {
+    transition: none;
   }
 }

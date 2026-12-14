@@ -29,6 +29,10 @@ export type GenerateRequest = {
   level: number;
   country: string;
   questions: QuestionWithAnswer[];
+  /** Optional instructions for this student: the brief for all students plus their own. */
+  brief?: string;
+  /** false: build the copy from the answers as they are, with no AI call (one student). */
+  reword?: boolean;
   /** Position of this student in the batch; picks a different answer style per student. */
   variant: number;
 };

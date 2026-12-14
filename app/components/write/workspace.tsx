@@ -1,37 +1,27 @@
 "use client";
 
 import Link from "next/link";
-import { useRef, useState, type CSSProperties } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import type { CourseInfo } from "@/lib/course-types";
 import type { GenerateRequest, StudentField } from "@/lib/types";
 import { DEFAULT_COUNTRY, type EnglishLevel } from "@/lib/writing-style";
 import { downloadDocx, downloadZip, safeFileName, type ExportItem } from "@/lib/export-docx";
-import { Paper } from "../paper";
-import { DownloadIcon, SpinnerIcon } from "../icons";
-import {
-  api,
-  btnGhost,
-  btnPrimary,
-  btnSecondary,
-  Hint,
-  PANEL_DEFAULT,
-  ResizeHandle,
-  Section,
-  Segmented,
-  SelectBox,
-  TabButton,
-} from "../ui";
+import { SIGNATURE_TOKEN } from "@/lib/markdown";
+import { CheckIcon, DownloadIcon, SpinnerIcon } from "../icons";
+import { Modal } from "../unit-modal";
+import { api, btnPrimary, btnSecondary, card, glassBar, Hint, Segmented, SelectBox } from "../ui";
 import { CopiesPanel, jobKey, type DoneResult, type JobMeta, type Result } from "./copies-panel";
-import { newRow, StudentsTable, type Row, type RowProgress } from "./students-table";
-import { OTHER_COUNTRY, StyleControls } from "./style-controls";
+import { BRIEF_KEY, COUNTRY_KEY, LEVEL_KEY, type GlobalBrief, formatDate, isDateField, isSignatureField, newRow, StudentsTable, type Row, type RowProgress } from "./students-table";
 import { answerKey, UnitsPanel, type ReadyUnit } from "./units-panel";
+import { SavedAnswersModal } from "./saved-answers-modal";
+import { CopyEditor } from "./copy-editor";
 
 const CONCURRENCY = 3;
 /** Questions sent per /api/answer request. */
 const ANSWER_CHUNK = 8;
 
 type Scope = "all" | "one";
-type Tab = "questions" | "copies";
+const STEPS = ["Course", "Students", "Answers", "Write"] as const;
 
 /** Same detail in different units ("Student Name", "student name") becomes one column. */
 const fieldKey = (label: string) =>
@@ -48,40 +38,53 @@ function mergeFields(units: ReadyUnit[]): StudentField[] {
   return [...merged.values()];
 }
 
-function savedAnswers(courses: CourseInfo[]): Record<string, string> {
-  const out: Record<string, string> = {};
+/** Saved answers per unit: earlier AI work the user can choose to load. Nothing is filled in automatically. */
+export type Library = Record<string, { answers: Record<string, string>; savedAt?: string }>;
+
+function libraryFrom(courses: CourseInfo[]): Library {
+  const out: Library = {};
   for (const c of courses)
     for (const u of c.units)
-      for (const [qid, text] of Object.entries(u.answers ?? {})) out[answerKey(u.id, qid)] = text;
+      if (Object.keys(u.answers ?? {}).length) out[u.id] = { answers: u.answers, savedAt: u.answersSavedAt };
   return out;
 }
 
 const isReady = (u: CourseInfo["units"][number]): u is ReadyUnit => Boolean(u.assessment);
 
+/** The Write page: four steps, one at a time. */
 export function WriteWorkspace({ initialCourses }: { initialCourses: CourseInfo[] }) {
   const courses = initialCourses;
-  const [courseId, setCourseId] = useState(
-    () => (initialCourses.find((c) => c.units.some(isReady)) ?? initialCourses[0])?.id ?? "",
-  );
+  const [step, setStep] = useState(0);
+  // Nothing is chosen until the user picks a course.
+  const [courseId, setCourseId] = useState("");
   const [scope, setScope] = useState<Scope>("all");
   const [unitId, setUnitId] = useState("");
 
   const course = courses.find((c) => c.id === courseId);
   const courseReady = course?.units.filter(isReady) ?? [];
-  const oneUnitId = course?.units.some((u) => u.id === unitId) ? unitId : (courseReady[0]?.id ?? "");
+  // In "One unit" mode nothing is chosen until the user picks a unit.
+  const oneUnitId = course?.units.some((u) => u.id === unitId) ? unitId : "";
   const scoped = !course ? [] : scope === "all" ? course.units : course.units.filter((u) => u.id === oneUnitId);
   const units = scoped.filter(isReady);
   const missingUnits = scoped.filter((u) => !u.assessment);
   const fields = mergeFields(units);
 
   const [rows, setRows] = useState<Row[]>(() => Array.from({ length: 5 }, newRow));
-  const [level, setLevel] = useState<EnglishLevel>(3);
-  const [countryChoice, setCountryChoice] = useState<string>(DEFAULT_COUNTRY);
-  const [customCountry, setCustomCountry] = useState("");
-  const country = countryChoice === OTHER_COUNTRY ? customCountry.trim() : countryChoice;
+  // The brief for all students carries the default English level and country.
+  const [globalBrief, setGlobalBrief] = useState<GlobalBrief>({ text: "", level: 3, country: DEFAULT_COUNTRY });
+  /** A student's own level and country, or the ones from the brief for all students. */
+  const styleFor = (row: Row): { level: EnglishLevel; country: string } => ({
+    level: row.values[LEVEL_KEY] ? (Number(row.values[LEVEL_KEY]) as EnglishLevel) : globalBrief.level,
+    country: row.values[COUNTRY_KEY] || globalBrief.country,
+  });
+  const briefFor = (row: Row) =>
+    [globalBrief.text.trim(), row.values[BRIEF_KEY]?.trim() ?? ""].filter(Boolean).join("\n\n");
 
   // Answers, keyed "unitId:questionId". The ref mirrors state so saves never send stale answers.
-  const [answers, setAnswersState] = useState<Record<string, string>>(() => savedAnswers(initialCourses));
+  // Answers start empty every time; earlier work is loaded only when the user picks it.
+  const [answers, setAnswersState] = useState<Record<string, string>>({});
+  const [library, setLibrary] = useState<Library>(() => libraryFrom(initialCourses));
+  const [libraryOpen, setLibraryOpen] = useState(false);
   const answersRef = useRef(answers);
   const updateAnswers = (change: (prev: Record<string, string>) => Record<string, string>) => {
     answersRef.current = change(answersRef.current);
@@ -94,18 +97,23 @@ export function WriteWorkspace({ initialCourses }: { initialCourses: CourseInfo[
   const [results, setResults] = useState<Record<string, Result>>({});
   const [order, setOrder] = useState<string[]>([]);
   const [running, setRunning] = useState(false);
-  const [tab, setTab] = useState<Tab>("questions");
   const [reading, setReading] = useState<string | null>(null);
+  const editorDirty = useRef(false);
   const [highlightRow, setHighlightRow] = useState<string | null>(null);
-  const [panelWidth, setPanelWidth] = useState(PANEL_DEFAULT);
+
+  const savedUnits = units.filter((u) => Object.keys(library[u.id]?.answers ?? {}).length > 0);
 
   const answeredIn = (u: ReadyUnit) =>
     u.assessment.questions.filter((q) => answers[answerKey(u.id, q.id)]?.trim()).length;
   // A unit with questions needs at least one answer; only answered questions go into the copies.
   const eligible = units.filter((u) => u.assessment.questions.length === 0 || answeredIn(u) > 0);
   const filledRows = rows.filter((r) => fields.some((f) => r.values[f.id]?.trim()));
+  // A student that has been started must have every detail the assessments ask for, signature included.
+  const missingFor = (r: Row) => fields.filter((f) => !r.values[f.id]?.trim());
+  const incompleteRows = filledRows.filter((r) => missingFor(r).length > 0);
+  const studentsReady = filledRows.length > 0 && incompleteRows.length === 0;
   const jobCount = filledRows.length * eligible.length;
-  const canGenerate = jobCount > 0 && country.length > 0 && !running && answering.size === 0;
+  const canGenerate = jobCount > 0 && !running && answering.size === 0;
 
   const resultList = order.map((k) => results[k]).filter(Boolean);
   const doneList = resultList.filter((r): r is DoneResult => r.status === "done");
@@ -117,6 +125,10 @@ export function WriteWorkspace({ initialCourses }: { initialCourses: CourseInfo[
     if (r.status === "writing" || r.status === "queued") p.writing++;
     if (r.status === "error") p.failed++;
   }
+
+  // Which steps can be opened: each one needs the step before it to be complete.
+  const stepReady = [true, units.length > 0, units.length > 0 && studentsReady, eligible.length > 0 && studentsReady];
+  const canOpen = (i: number) => stepReady.slice(0, i + 1).every(Boolean);
 
   function changeCourse(id: string) {
     setCourseId(id);
@@ -141,12 +153,23 @@ export function WriteWorkspace({ initialCourses }: { initialCourses: CourseInfo[
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ answers: unitAnswers }),
       });
+      setLibrary((prev) => ({
+        ...prev,
+        [uid]: { answers: { ...prev[uid]?.answers, ...unitAnswers }, savedAt: new Date().toISOString() },
+      }));
     } catch {
       // Saving is best effort; the answers are still on screen and used for writing.
     }
   }
 
   /** Asks the AI to answer questions of one unit, a few at a time, filling boxes as results arrive. */
+  // Answers follow the brief for all students, plus the student's own brief when only one student is filled in.
+  // With several students, each student's own brief is applied to their copy instead.
+  const singleStudent = filledRows.length === 1 ? filledRows[0] : undefined;
+  const answerBrief = singleStudent ? briefFor(singleStudent) : globalBrief.text.trim();
+  // The level and country the answers are written in: the student's own when there is one student.
+  const answerStyle = singleStudent ? styleFor(singleStudent) : { level: globalBrief.level, country: globalBrief.country };
+
   async function writeAnswers(uid: string, questionIds: string[], overwrite: boolean) {
     const unit = units.find((u) => u.id === uid);
     if (!course || !unit || questionIds.length === 0) return;
@@ -167,6 +190,9 @@ export function WriteWorkspace({ initialCourses }: { initialCourses: CourseInfo[
             courseId: course.id,
             unitId: uid,
             questions: chunk.map((q) => ({ id: q.id, number: q.number, text: q.text })),
+            brief: answerBrief,
+            level: answerStyle.level,
+            country: answerStyle.country,
           }),
         });
         const got = data.answers ?? {};
@@ -216,7 +242,15 @@ export function WriteWorkspace({ initialCourses }: { initialCourses: CourseInfo[
       unitId: unit.id,
       fields: unit.assessment.fields,
       // This unit's own field ids, filled from the merged columns.
-      student: Object.fromEntries(unit.assessment.fields.map((f) => [f.id, row.values[fieldKey(f.label)] ?? ""])),
+      student: Object.fromEntries(
+        unit.assessment.fields.map((f) => {
+          const value = row.values[fieldKey(f.label)] ?? "";
+          // The AI only sees a placeholder; the signature image is added in the preview and Word file.
+          if (isSignatureField(f)) return [f.id, value ? SIGNATURE_TOKEN : ""];
+          return [f.id, isDateField(f) ? formatDate(value) : value];
+        }),
+      ),
+      brief: briefFor(row),
       level: meta.level,
       country: meta.country,
       questions: unit.assessment.questions.map((q) => ({
@@ -225,6 +259,9 @@ export function WriteWorkspace({ initialCourses }: { initialCourses: CourseInfo[
         answer: answersRef.current[answerKey(unit.id, q.id)]?.trim() ?? "",
       })),
       variant: meta.variant,
+      // One student: the answers were already written in their brief, level and country,
+      // so the copy is built from them as they are, with no second AI call.
+      reword: meta.reword,
     };
     try {
       const data = await api<{ content: string }>("/api/generate", {
@@ -259,7 +296,17 @@ export function WriteWorkspace({ initialCourses }: { initialCourses: CourseInfo[
       return eligible.map((u) => ({
         row: snapshot,
         // `variant` gives each student a different way of building answers.
-        meta: { rowId: row.id, unitId: u.id, name, unitCode: u.code, unitTitle: u.title, level, country, variant: i },
+        meta: {
+          rowId: row.id,
+          unitId: u.id,
+          name,
+          unitCode: u.code,
+          unitTitle: u.title,
+          ...styleFor(row),
+          variant: i,
+          reword: filledRows.length > 1,
+          signature: fields.filter(isSignatureField).map((f) => row.values[f.id]).find(Boolean),
+        },
       }));
     });
     setResults(
@@ -267,16 +314,18 @@ export function WriteWorkspace({ initialCourses }: { initialCourses: CourseInfo[
     );
     setOrder(queue.map((j) => jobKey(j.meta.rowId, j.meta.unitId)));
     setReading(null);
-    setTab("copies");
     void runQueue(queue);
   }
 
   function retry(r: Result) {
     const row = rows.find((x) => x.id === r.rowId);
     if (!row) return;
-    const { rowId, unitId: uid, name, unitCode, unitTitle, level: lv, country: ct, variant } = r;
+    const { rowId, unitId: uid, name, unitCode, unitTitle, level: lv, country: ct, variant, signature, reword } = r;
     void runQueue([
-      { row: { ...row, values: { ...row.values } }, meta: { rowId, unitId: uid, name, unitCode, unitTitle, level: lv, country: ct, variant } },
+      {
+        row: { ...row, values: { ...row.values } },
+        meta: { rowId, unitId: uid, name, unitCode, unitTitle, level: lv, country: ct, variant, signature, reword },
+      },
     ]);
   }
 
@@ -284,6 +333,7 @@ export function WriteWorkspace({ initialCourses }: { initialCourses: CourseInfo[
     fileName: safeFileName(withFolder ? `${r.unitCode} - ${r.unitTitle}` : `${r.unitCode} - ${r.unitTitle} - ${r.name}`),
     markdown: r.content,
     folder: withFolder ? safeFileName(r.name) : undefined,
+    signature: r.signature,
   });
 
   function downloadStudent(rowId: string) {
@@ -294,225 +344,376 @@ export function WriteWorkspace({ initialCourses }: { initialCourses: CourseInfo[
 
   const readResult = reading ? results[reading] : undefined;
 
-  if (courses.length === 0 || !course) {
+  if (courses.length === 0) {
     return (
-      <div className="mx-auto max-w-[560px] px-6 py-16">
-        <p className="font-serif text-[26px] leading-9">Start with a course</p>
-        <p className="mt-2 text-[15px] leading-6 text-ink-2">
-          Create a course, add its units and upload each unit’s assessment. Then come back here to write them for
-          your students
-        </p>
-        <Link href="/courses" className={`${btnPrimary} mt-6`}>
-          Go to Courses
-        </Link>
-      </div>
+      <main className="flex-1">
+        <div className="mx-auto max-w-[980px] px-6 py-20 text-center">
+          <h1 className="font-display text-[40px] font-semibold leading-[1.1]">Start with a course</h1>
+          <p className="mx-auto mt-4 max-w-[34rem] text-[21px] leading-[1.38] text-ink-2">
+            Create a course, add its units and upload each unit’s assessment. Then come back here to write them for
+            your students.
+          </p>
+          <Link href="/courses" className={`${btnPrimary} mt-8`}>
+            Go to Courses
+          </Link>
+        </div>
+      </main>
     );
   }
 
+  const stepHint = [
+    "",
+    !course
+      ? "Select a course to continue"
+      : scope === "one" && !oneUnitId
+        ? "Select a unit to continue"
+        : units.length === 0
+          ? "This course has no uploaded assessment yet"
+          : "",
+    filledRows.length === 0
+      ? "Fill in at least one student to continue"
+      : incompleteRows.length > 0
+        ? `Student ${rows.indexOf(incompleteRows[0]) + 1} is missing: ${missingFor(incompleteRows[0])
+            .map((f) => f.label)
+            .join(", ")}`
+        : "",
+    eligible.length === 0 ? "Write answers first. Only answered questions go into the copies" : "",
+  ][step + 1 < STEPS.length ? step + 1 : 0];
+  const canContinue = step < STEPS.length - 1 && canOpen(step + 1);
+
   return (
-    <div
-      className="grid min-h-0 flex-1 grid-rows-[auto_auto] overflow-y-auto lg:grid-cols-[var(--panel)_1fr] lg:grid-rows-1 lg:overflow-hidden"
-      style={{ "--panel": `${panelWidth}px` } as CSSProperties}
-    >
-      {/* Controls */}
-      <aside className="relative flex min-h-0 flex-col border-line bg-card lg:border-r">
-        <ResizeHandle width={panelWidth} onChange={setPanelWidth} />
-        <div className="flex-1 space-y-8 px-5 py-6 lg:overflow-y-auto">
-          <Section index={1} title="Course">
-            <div className="space-y-3">
-              <SelectBox ariaLabel="Course" value={courseId} onChange={changeCourse} disabled={running}>
-                {courses.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.code} · {c.name}
+    <main className="flex-1">
+      {/* Frosted sub-nav with the steps: the page scrolls underneath it. */}
+      <div className={`sticky top-11 z-30 ${glassBar}`}>
+        <div className="mx-auto flex min-h-[52px] max-w-[980px] flex-wrap items-center gap-x-6 gap-y-2 px-6 py-2">
+          <h1 className="text-[21px] font-semibold leading-[1.19]">Write</h1>
+          <ol className="flex flex-wrap gap-1" aria-label="Steps">
+          {STEPS.map((label, i) => {
+            const current = i === step;
+            const done = i < step;
+            const open = canOpen(i);
+            return (
+              <li key={label}>
+                <button
+                  type="button"
+                  disabled={!open}
+                  aria-current={current ? "step" : undefined}
+                  onClick={() => setStep(i)}
+                  className={`inline-flex h-8 items-center gap-2 rounded-full px-3 text-[14px] transition-[background-color,color,transform] duration-150 active:scale-95 disabled:pointer-events-none ${
+                    current
+                      ? "bg-ink text-white"
+                      : open
+                        ? "text-ink hover:bg-black/[0.05]"
+                        : "text-ink-3 opacity-60"
+                  }`}
+                >
+                  <span
+                    className={`flex size-5 items-center justify-center rounded-full text-[12px] ${
+                      current ? "bg-white text-ink" : done ? "bg-accent text-white" : "bg-raised text-ink-3"
+                    }`}
+                  >
+                    {done ? <CheckIcon width={12} height={12} /> : i + 1}
+                  </span>
+                  {label}
+                </button>
+              </li>
+            );
+          })}
+          </ol>
+        </div>
+      </div>
+
+      <div className="mx-auto max-w-[980px] px-6 pb-24 pt-8">
+        <p className="text-[17px] text-ink-3">
+          {course ? `${course.name} · ` : "No course selected · "}{units.length} {units.length === 1 ? "unit" : "units"}
+          {filledRows.length > 0 && ` · ${filledRows.length} ${filledRows.length === 1 ? "student" : "students"}`}
+        </p>
+
+        <div key={step} className={`rise mt-6 p-6 sm:p-8 ${card}`}>
+          {step === 0 && (
+            <StepBody title="Choose a course" lead="Write every unit at once, or just one.">
+              <div className="space-y-6">
+                <SelectBox ariaLabel="Course" value={courseId} onChange={changeCourse} disabled={running}>
+                  <option value="" disabled>
+                    Select a course
                   </option>
-                ))}
-              </SelectBox>
-              <div className="flex flex-wrap items-center gap-2">
+                  {courses.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.code} · {c.name}
+                    </option>
+                  ))}
+                </SelectBox>
+                {course && (
+                <>
                 <Segmented
                   label="Which units"
                   value={scope}
                   onChange={(v) => !running && setScope(v)}
                   options={[
-                    { value: "all", label: "All units" },
-                    { value: "one", label: "One unit" },
+                    { value: "all", label: "All units", detail: `${courseReady.length} ready to write` },
+                    { value: "one", label: "One unit", detail: "Pick it from the list" },
                   ]}
                 />
-                <span className="font-mono text-[12px] tabular-nums text-ink-3">
-                  {courseReady.length} of {course.units.length} units ready
-                </span>
-              </div>
-              {scope === "one" && (
-                <SelectBox ariaLabel="Unit" value={oneUnitId} onChange={setUnitId} disabled={running}>
-                  {course.units.map((u) => (
-                    <option key={u.id} value={u.id} disabled={!u.assessment}>
-                      {u.code} · {u.title}
-                      {u.assessment ? "" : " (no assessment)"}
+                {scope === "one" && (
+                  <SelectBox ariaLabel="Unit" value={oneUnitId} onChange={setUnitId} disabled={running}>
+                    <option value="" disabled>
+                      Select a unit
                     </option>
+                    {course.units.map((u) => (
+                      <option key={u.id} value={u.id} disabled={!u.assessment}>
+                        {u.code} · {u.title}
+                        {u.assessment ? "" : " (no assessment)"}
+                      </option>
+                    ))}
+                  </SelectBox>
+                )}
+                {scoped.length === 0 ? (
+                  course.units.length === 0 && <Hint>This course has no units yet. Add them in Courses.</Hint>
+                ) : (
+                <ul className="divide-y divide-line rounded-[18px] border border-hairline">
+                  {scoped.map((u) => (
+                    <li key={u.id} className="flex items-center gap-4 px-5 py-4">
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[12px] text-ink-3">{u.code}</div>
+                        <div className="text-[17px]">{u.title}</div>
+                      </div>
+                      {u.assessment ? (
+                        <span className="text-[14px] text-ink-3">{u.assessment.questions.length} questions</span>
+                      ) : (
+                        <span className="text-[14px] text-negative">No assessment, skipped</span>
+                      )}
+                    </li>
                   ))}
-                </SelectBox>
-              )}
-              {missingUnits.length > 0 && (
-                <Hint>
-                  {missingUnits.length === 1 ? "1 unit has" : `${missingUnits.length} units have`} no assessment and
-                  will be skipped: {missingUnits.map((u) => u.code).join(", ")}.{" "}
-                  <Link href="/courses" className="text-accent underline underline-offset-2">
-                    Upload in Courses
-                  </Link>
-                </Hint>
-              )}
-            </div>
-          </Section>
+                </ul>
+                )}
+                {missingUnits.length > 0 && (
+                  <p className="text-[14px] text-ink-3">
+                    Upload the missing assessments in{" "}
+                    <Link href="/courses" className="text-accent hover:underline">
+                      Courses
+                    </Link>
+                    .
+                  </p>
+                )}
+                </>
+                )}
+              </div>
+            </StepBody>
+          )}
 
-          <Section
-            index={2}
-            title="Students"
-            meta={units.length ? `${filledRows.length} of ${rows.length} filled` : undefined}
-          >
-            {units.length ? (
+          {step === 1 && (
+            <StepBody
+              title="Add your students"
+              lead="These columns are the details your assessments ask for. Each student gets one copy per unit."
+            >
               <StudentsTable
                 fields={fields}
                 rows={rows}
                 setRows={setRows}
                 progress={progress}
+                globalBrief={globalBrief}
+                setGlobalBrief={setGlobalBrief}
                 onOpen={(rowId) => {
-                  setTab("copies");
-                  setReading(null);
+                  setStep(3);
                   setHighlightRow(rowId);
                 }}
               />
-            ) : (
-              <Hint>Choose a course with at least one uploaded assessment. Its student details become the columns here</Hint>
-            )}
-          </Section>
+            </StepBody>
+          )}
 
-          <Section index={3} title="Writing style">
-            <StyleControls
-              level={level}
-              setLevel={setLevel}
-              countryChoice={countryChoice}
-              setCountryChoice={setCountryChoice}
-              customCountry={customCountry}
-              setCustomCountry={setCustomCountry}
-            />
-          </Section>
-        </div>
+          {step === 2 && (
+            <StepBody
+              title="Check the answers"
+              lead="The AI writes an answer for each question. Edit any you like. Every student gets them in their own words, so no two copies read the same."
+            >
+              <div className="mb-6 flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  className={btnSecondary}
+                  disabled={savedUnits.length === 0 || running}
+                  onClick={() => setLibraryOpen(true)}
+                >
+                  Saved answers{savedUnits.length ? ` (${savedUnits.length})` : ""}
+                </button>
+                <span className="text-[14px] text-ink-3">
+                  {savedUnits.length
+                    ? "Earlier AI answers for these units. Pick which to use."
+                    : "No saved answers for these units yet."}
+                </span>
+              </div>
+              <p className="mb-6 text-[14px] text-ink-3">
+                {filledRows.length === 1 && filledRows[0].values[BRIEF_KEY]?.trim()
+                  ? `Answers follow ${displayName(filledRows[0].values, rows.indexOf(filledRows[0]))}’s brief${globalBrief.text.trim() ? " and the brief for all students" : ""}.`
+                  : globalBrief.text.trim()
+                    ? `Answers follow the brief for all students.${filledRows.length > 1 ? " Each student’s own brief is applied to their copy." : ""}`
+                    : filledRows.length > 1
+                      ? "Each student’s own brief is applied to their copy."
+                      : "No brief added. Add one in Students to shape the answers."}
+              </p>
+              <UnitsPanel
+                units={units}
+                answers={answers}
+                setAnswer={(k, text) => updateAnswers((prev) => ({ ...prev, [k]: text }))}
+                onAnswerBlur={(uid) => void saveUnitAnswers(uid)}
+                answering={answering}
+                answerErrors={answerErrors}
+                expanded={units.length === 1 ? new Set([units[0].id]) : expanded}
+                setExpanded={setExpanded}
+                onWrite={writeAnswers}
+                disabled={running}
+              />
+            </StepBody>
+          )}
 
-        <div className="shrink-0 border-t border-line bg-card px-5 py-4">
-          <button type="button" className={`${btnPrimary} w-full`} disabled={!canGenerate} onClick={generateAll}>
-            {running && <SpinnerIcon />}
-            {running
-              ? `Writing ${doneList.length} of ${resultList.length}`
-              : jobCount > 0
-                ? `Write ${jobCount} ${jobCount === 1 ? "copy" : "copies"}`
-                : "Write copies"}
-          </button>
-          {doneList.length > 0 && (
-            <button
-              type="button"
-              className={`${btnSecondary} mt-2 h-10 w-full`}
-              disabled={running}
-              onClick={() =>
-                void downloadZip(
-                  doneList.map((r) => exportItem(r, true)),
-                  safeFileName(`${course.code} assessments`),
-                )
+          {step === 3 && (
+            <StepBody
+              title="Write the copies"
+              lead={
+                filledRows.length === 1
+                  ? "The copy uses your answers exactly as they are now, so any edit you made shows in it. No extra AI is used."
+                  : "The AI rewords the answers for each student in their own English level, country and brief, so no two copies read the same."
               }
             >
-              <DownloadIcon className="text-ink-3" />
-              Download all {doneList.length} copies, one folder per student
-            </button>
-          )}
-          <p className="mt-2 text-[12px] leading-4 text-ink-3">
-            {units.length === 0
-              ? "No unit with an assessment selected"
-              : filledRows.length === 0
-                ? "Fill in at least one student to start"
-                : eligible.length === 0
-                  ? "Write answers in Questions first"
-                  : `${filledRows.length} ${filledRows.length === 1 ? "student" : "students"} × ${eligible.length} ${eligible.length === 1 ? "unit" : "units"}${
-                      eligible.length < units.length ? `, ${units.length - eligible.length} skipped with no answers` : ""
-                    }`}
-          </p>
-        </div>
-      </aside>
+              <div className="space-y-8">
 
-      {/* Right side */}
-      <section aria-label="Questions and copies" className="flex min-h-[720px] flex-col bg-desk lg:min-h-0">
-        <div className="flex h-12 shrink-0 items-center gap-3 border-b border-line bg-page/80 px-5">
-          {readResult?.status === "done" ? (
-            <>
-              <button type="button" className={btnGhost} onClick={() => setReading(null)}>
-                Copies
+                <div className="flex flex-wrap items-center gap-4 rounded-[18px] bg-pearl px-5 py-4">
+                  <p className="min-w-0 flex-1 text-[17px]">
+                    {filledRows.length} {filledRows.length === 1 ? "student" : "students"} × {eligible.length}{" "}
+                    {eligible.length === 1 ? "unit" : "units"} ={" "}
+                    <span className="font-semibold">
+                      {jobCount} {jobCount === 1 ? "copy" : "copies"}
+                    </span>
+                    {eligible.length < units.length && (
+                      <span className="block text-[14px] text-ink-3">
+                        {units.length - eligible.length} unit(s) skipped: no answers yet
+                      </span>
+                    )}
+                  </p>
+                  <button type="button" className={btnPrimary} disabled={!canGenerate} onClick={generateAll}>
+                    {running && <SpinnerIcon />}
+                    {running ? `Writing ${doneList.length} of ${resultList.length}` : "Write copies"}
+                  </button>
+                </div>
+
+                {resultList.length > 0 && (
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <h3 className="text-[21px] font-semibold">Copies</h3>
+                      <span className="text-[14px] text-ink-3">
+                        {doneList.length} of {resultList.length} written
+                      </span>
+                      {doneList.length > 0 && (
+                        <button
+                          type="button"
+                          className={`${btnSecondary} ml-auto`}
+                          disabled={running}
+                          onClick={() =>
+                            void downloadZip(
+                              doneList.map((r) => exportItem(r, true)),
+                              safeFileName(`${course?.code ?? "Course"} assessments`),
+                            )
+                          }
+                        >
+                          <DownloadIcon />
+                          Download all
+                        </button>
+                      )}
+                    </div>
+                    <CopiesPanel
+                      results={resultList}
+                      highlightRow={highlightRow}
+                      running={running}
+                      onRead={(r) => setReading(jobKey(r.rowId, r.unitId))}
+                      onDownload={(r) => void downloadDocx(exportItem(r, false))}
+                      onDownloadStudent={downloadStudent}
+                      onRetry={retry}
+                    />
+                  </div>
+                )}
+              </div>
+            </StepBody>
+          )}
+
+          {/* Back / Continue */}
+          <div className="mt-10 flex flex-wrap items-center gap-4 border-t border-line pt-6">
+            {step > 0 && (
+              <button type="button" className={`${btnSecondary} h-11 px-[22px] text-[17px]`} onClick={() => setStep(step - 1)}>
+                Back
               </button>
-              <span className="text-ink-3">/</span>
-              <span className="truncate text-[13px] font-medium">{readResult.name}</span>
-              <span className="hidden font-mono text-[12px] text-ink-3 sm:inline">
-                {readResult.unitCode} · Level {readResult.level} · {readResult.country}
-              </span>
+            )}
+            {stepHint && !canContinue && step < STEPS.length - 1 && (
+              <span className="text-[14px] text-ink-3">{stepHint}</span>
+            )}
+            {step < STEPS.length - 1 && (
               <button
                 type="button"
-                className={`${btnSecondary} ml-auto`}
-                onClick={() => void downloadDocx(exportItem(readResult, false))}
+                className={`${btnPrimary} ml-auto`}
+                disabled={!canContinue}
+                onClick={() => setStep(step + 1)}
               >
-                <DownloadIcon className="text-ink-3" />
-                .docx
+                Continue
               </button>
-            </>
-          ) : (
-            <div role="tablist" aria-label="View" className="flex items-center gap-1">
-              <TabButton selected={tab === "questions"} onClick={() => setTab("questions")}>
-                Questions
-              </TabButton>
-              <TabButton selected={tab === "copies"} onClick={() => setTab("copies")}>
-                Copies
-                {resultList.length > 0 && (
-                  <span className="font-mono text-[12px] tabular-nums text-ink-3">
-                    {doneList.length}/{resultList.length}
-                  </span>
-                )}
-              </TabButton>
-            </div>
-          )}
+            )}
+          </div>
         </div>
 
-        <div className="flex-1 px-4 py-8 sm:px-8 lg:overflow-y-auto">
-          {readResult?.status === "done" ? (
-            <div key={reading} className="rise">
-              <Paper markdown={readResult.content} />
-            </div>
-          ) : tab === "copies" ? (
-            <CopiesPanel
-              results={resultList}
-              highlightRow={highlightRow}
-              running={running}
-              onRead={(r) => setReading(jobKey(r.rowId, r.unitId))}
-              onDownload={(r) => void downloadDocx(exportItem(r, false))}
-              onDownloadStudent={downloadStudent}
-              onRetry={retry}
-            />
-          ) : units.length === 0 ? (
-            <div className="mx-auto max-w-[520px] py-12 text-center">
-              <p className="font-serif text-[22px] leading-8">No assessment to show</p>
-              <p className="mt-2 text-[14px] leading-6 text-ink-3">
-                Upload assessments for this course’s units in Courses
-              </p>
-            </div>
-          ) : (
-            <UnitsPanel
-              units={units}
-              answers={answers}
-              setAnswer={(k, text) => updateAnswers((prev) => ({ ...prev, [k]: text }))}
-              onAnswerBlur={(uid) => void saveUnitAnswers(uid)}
-              answering={answering}
-              answerErrors={answerErrors}
-              expanded={units.length === 1 ? new Set([units[0].id]) : expanded}
-              setExpanded={setExpanded}
-              onWrite={writeAnswers}
-              disabled={running}
-            />
-          )}
-        </div>
-      </section>
-    </div>
+        {missingUnits.length > 0 && step === 0 && (
+          <div className="mt-6">
+            <Hint>Units without an assessment are skipped when writing.</Hint>
+          </div>
+        )}
+      </div>
+
+      {libraryOpen && (
+        <SavedAnswersModal
+          units={savedUnits}
+          library={library}
+          onUse={(ids) => {
+            updateAnswers((prev) => {
+              const next = { ...prev };
+              for (const uid of ids)
+                for (const [qid, text] of Object.entries(library[uid]?.answers ?? {})) next[answerKey(uid, qid)] = text;
+              return next;
+            });
+            setExpanded((prev) => new Set([...prev, ...ids]));
+          }}
+          onClose={() => setLibraryOpen(false)}
+        />
+      )}
+      {readResult?.status === "done" && (
+        <Modal
+          eyebrow={`${readResult.unitCode} · Level ${readResult.level} · ${readResult.country}`}
+          title={readResult.name}
+          onClose={() => {
+            editorDirty.current = false;
+            setReading(null);
+          }}
+          canClose={() => !editorDirty.current || confirm("You have unsaved changes. Close without saving them?")}
+        >
+          <CopyEditor
+            key={reading}
+            content={readResult.content}
+            signature={readResult.signature}
+            onDirtyChange={(d) => (editorDirty.current = d)}
+            // Saved edits replace the copy, so every later download uses them.
+            onSave={(content) => {
+              const key = reading!;
+              setResults((r) => (r[key]?.status === "done" ? { ...r, [key]: { ...r[key], content } } : r));
+            }}
+            onDownload={(content) => void downloadDocx({ ...exportItem(readResult, false), markdown: content })}
+          />
+        </Modal>
+      )}
+    </main>
+  );
+}
+
+function StepBody({ title, lead, children }: { title: string; lead: string; children: ReactNode }) {
+  return (
+    <section>
+      <h2 className="font-display text-[28px] font-semibold leading-[1.14]">{title}</h2>
+      <p className="mb-8 mt-2 max-w-[40rem] text-[17px] text-ink-3">{lead}</p>
+      {children}
+    </section>
   );
 }

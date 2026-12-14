@@ -1,6 +1,9 @@
 // Minimal parser for the restricted markdown the model is told to produce.
 // Used for both the on-screen preview and DOCX export, so they always match.
 
+/** Placeholder written where a student's signature goes; swapped for the image in the preview and Word file. */
+export const SIGNATURE_TOKEN = "[[signature]]";
+
 export type Inline = { text: string; bold: boolean };
 
 export type Block =

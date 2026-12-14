@@ -9,6 +9,17 @@ export function jsonError(message: string, status: number) {
 /** Turns known errors into their message; anything else becomes a generic 500. */
 export function handleError(err: unknown, fallback = "Something went wrong.") {
   if (err instanceof StoreError || err instanceof OpenRouterError) return jsonError(err.message, err.status);
+  // Database problems get a short message the user can act on, not a stack trace.
+  const name = err instanceof Error ? err.name : "";
+  const message = err instanceof Error ? err.message : "";
+  if (/MONGODB_URI is not set/.test(message)) {
+    console.error(fallback, err);
+    return jsonError("The database is not set up. Add MONGODB_URI in the server settings.", 500);
+  }
+  if (/^Mongo/.test(name)) {
+    console.error(fallback, err);
+    return jsonError("Could not connect to the database. Please try again in a moment.", 503);
+  }
   console.error(fallback, err);
   return jsonError(fallback, 500);
 }

@@ -1,6 +1,7 @@
 import { chat, OpenRouterError, parseJsonObject } from "@/lib/openrouter";
 import { handleError, jsonError } from "@/lib/api";
 import { getAssessment } from "@/lib/store";
+import { AUSTRALIAN_CONTEXT } from "@/lib/context";
 import { MAX_DOCUMENT_CHARS } from "@/lib/extract";
 import { answerApproach, countryInstructions, ENGLISH_LEVELS, type EnglishLevel } from "@/lib/writing-style";
 import { LIMITS, type GenerateResponse, type QuestionWithAnswer } from "@/lib/types";
@@ -10,6 +11,8 @@ export const maxDuration = 300;
 
 const MAX_FIELDS = 12;
 const MAX_VALUE_CHARS = 200;
+/** Brief for all students plus the student's own brief. */
+const MAX_BRIEF_CHARS = 3200;
 
 type ValidRequest = {
   title: string;
@@ -19,6 +22,9 @@ type ValidRequest = {
   country: string;
   questions: QuestionWithAnswer[];
   variant: number;
+  brief: string;
+  /** false: build the copy from the answers as they are, without an AI call. */
+  reword: boolean;
 };
 
 /** Body: { courseId, unitId, fields, student, level, country, questions, variant }. */
@@ -43,11 +49,20 @@ export async function POST(request: Request) {
   }
 }
 
-function voice({ level, country, variant }: ValidRequest): string {
+function voice({ level, country, variant, brief }: ValidRequest): string {
   const style = ENGLISH_LEVELS[level];
-  return `English level ${level} of 5 (${style.label}): ${style.instructions}
+  const briefLine = brief
+    ? `
+Brief for this student (follow it for context, examples, workplace and tone; every answer must stay correct and complete):
+"""
+${brief}
+"""`
+    : "";
+  return `${AUSTRALIAN_CONTEXT}
+
+English level ${level} of 5 (${style.label}): ${style.instructions}
 Regional voice: ${countryInstructions(country)}
-How this student builds answers: ${answerApproach(variant)}`;
+How this student builds answers: ${answerApproach(variant)}${briefLine}`;
 }
 
 /**
@@ -60,6 +75,11 @@ async function writeFromAnswers(req: ValidRequest): Promise<string> {
     .filter((q) => q.answer);
   if (answered.length === 0) {
     throw new OpenRouterError("Write at least one answer in Questions first.", 400);
+  }
+
+  // One student: the answers were already written for them, so use them exactly as they are.
+  if (!req.reword) {
+    return assemble(req, new Map(answered.map((q) => [q.key, q.answer])));
   }
 
   const system = `You rewrite answers so they read as this student's own work.
@@ -83,7 +103,7 @@ ${answered.map((q) => `key ${q.key}\nQuestion [${q.number}]: ${q.text}\nOriginal
       { role: "user", content: user },
     ],
     {
-      temperature: 0.9,
+      temperature: 0.7, // reword per student, never change the facts
       maxTokens: 16000,
       // Every answered question must come back, otherwise the next model is tried.
       parse: (text) => {
@@ -102,7 +122,11 @@ ${answered.map((q) => `key ${q.key}\nQuestion [${q.number}]: ${q.text}\nOriginal
     },
   );
 
-  const byIndex = new Map(answered.map((q) => [q.key, rewritten.get(q.key)!]));
+  return assemble(req, new Map(answered.map((q) => [q.key, rewritten.get(q.key)!])));
+}
+
+/** Builds the copy: title, student details, then every question with its answer (blank if none). */
+function assemble(req: ValidRequest, byIndex: Map<string, string>): string {
   const lines = [`# ${req.title}`, "", ...req.details.map((d) => `**${d.label}:** ${d.value}`), ""];
   req.questions.forEach((q, i) => {
     lines.push(`## ${q.number}. ${oneLine(q.text)}`, "");
@@ -143,7 +167,7 @@ ${req.documentText}
       { role: "user", content: user },
     ],
     {
-      temperature: 0.9,
+      temperature: 0.5,
       maxTokens: 16000,
       parse: (text) => {
         const cleaned = stripFence(text);
@@ -181,6 +205,9 @@ function validate(raw: unknown): ValidRequest | string {
 
   const country = typeof body.country === "string" ? body.country.trim() : "";
   if (!country || country.length > 60) return "Choose a country.";
+
+  const brief = typeof body.brief === "string" ? body.brief.trim() : "";
+  if (brief.length > MAX_BRIEF_CHARS) return "The brief is too long.";
 
   const variant = Number(body.variant);
   const safeVariant = Number.isInteger(variant) && variant >= 0 && variant < 10_000 ? variant : 0;
@@ -229,6 +256,8 @@ function validate(raw: unknown): ValidRequest | string {
     country,
     questions,
     variant: safeVariant,
+    brief,
+    reword: body.reword !== false,
   };
 }
 

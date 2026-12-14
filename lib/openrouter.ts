@@ -21,6 +21,8 @@ type ChatOptions<T> = {
   maxTokens?: number;
   /** Checks the reply. Throw to reject it, and the next model is tried. */
   parse?: (text: string) => T;
+  /** Called before each model is tried (1 for the first), e.g. to show progress. */
+  onAttempt?: (model: string, attempt: number) => void;
 };
 
 /**
@@ -30,56 +32,80 @@ type ChatOptions<T> = {
 export async function chat<T = string>(messages: ChatMessage[], options: ChatOptions<T> = {}): Promise<T> {
   const apiKey = process.env.OPENROUTER_API_KEY;
   if (!apiKey) {
-    throw new OpenRouterError(
-      "OPENROUTER_API_KEY is not set. Add it to .env or .env.local and restart the server.",
-      500,
-    );
+    throw new OpenRouterError("The AI key is missing. Add OPENROUTER_API_KEY in the server settings.", 500);
   }
 
   const tried = new Set<string>();
-  const failures: string[] = [];
-  let authFailed = false;
+  const failures: Failure[] = [];
+  // Problems with the key or account (bad key, no credits) are the same for every model, so stop early.
+  const stopNow = () => failures.some(isAccountProblem);
 
   const attempt = async (model: string): Promise<{ ok: true; value: T } | { ok: false }> => {
     tried.add(model);
+    options.onAttempt?.(model, tried.size);
     try {
       const text = await callModel(apiKey, model, messages, options);
       const value = options.parse ? options.parse(text) : (text as T);
       return { ok: true, value };
     } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err);
-      if (err instanceof OpenRouterError && err.status === 401) authFailed = true;
-      failures.push(`${model}: ${reason}`);
-      console.warn(`[openrouter] ${model} failed, trying next model: ${reason}`);
+      const failure: Failure = {
+        status: err instanceof OpenRouterError ? err.status : 0,
+        message: err instanceof Error ? err.message : String(err),
+      };
+      failures.push(failure);
+      console.warn(`[openrouter] ${model} failed (${failure.status}): ${failure.message}`);
       return { ok: false };
     }
   };
 
   for (const model of PREFERRED_MODELS) {
-    if (tried.size >= MAX_ATTEMPTS) break;
+    if (tried.size >= MAX_ATTEMPTS || stopNow()) break;
     const r = await attempt(model);
     if (r.ok) return r.value;
-    if (authFailed) break;
   }
-
-  if (!authFailed) {
+  if (!stopNow()) {
     for (const model of await discoverFreeChatModels()) {
-      if (tried.size >= MAX_ATTEMPTS) break;
+      if (tried.size >= MAX_ATTEMPTS || stopNow()) break;
       if (tried.has(model)) continue;
       const r = await attempt(model);
       if (r.ok) return r.value;
-      if (authFailed) break;
     }
   }
 
-  if (authFailed) {
-    throw new OpenRouterError("OpenRouter rejected the API key. Check OPENROUTER_API_KEY in your .env file.", 502);
-  }
   console.error("[openrouter] all models failed", failures);
-  throw new OpenRouterError(
-    `No model could finish this right now (${tried.size} tried). Free models are often busy, so try again in a minute.`,
-    503,
-  );
+  throw friendlyError(failures);
+}
+
+type Failure = { status: number; message: string };
+
+const isAccountProblem = (f: Failure) =>
+  f.status === 401 || f.status === 402 || /insufficient|credit|key limit|quota|payment/i.test(f.message);
+
+/** One short, plain message for the user, saying what happened and what to do. */
+function friendlyError(failures: Failure[]): OpenRouterError {
+  const any = (test: (f: Failure) => boolean) => failures.some(test);
+  if (any((f) => f.status === 401 || /invalid.*key|no auth|user not found/i.test(f.message))) {
+    return new OpenRouterError("The AI key is not valid. Please check the OpenRouter key and try again.", 502);
+  }
+  if (any((f) => f.status === 402 || /insufficient|credit|payment/i.test(f.message))) {
+    return new OpenRouterError("AI credits have run out. Please add credits on OpenRouter and try again.", 402);
+  }
+  if (any((f) => /key limit|quota/i.test(f.message))) {
+    return new OpenRouterError("The AI key has reached its limit. Please raise the limit on OpenRouter and try again.", 402);
+  }
+  if (any((f) => f.status === 429 && /per.?day|daily|free-models/i.test(f.message))) {
+    return new OpenRouterError("Today's free AI limit is used up. Add credits on OpenRouter or try again tomorrow.", 429);
+  }
+  if (any((f) => f.status === 429)) {
+    return new OpenRouterError("The AI is busy right now. Please wait a minute and try again.", 429);
+  }
+  if (failures.length && failures.every((f) => f.status === 408)) {
+    return new OpenRouterError("The AI took too long to answer. Please try again.", 504);
+  }
+  if (failures.length && failures.every((f) => f.status === 0)) {
+    return new OpenRouterError("Could not reach the AI service. Check the internet connection and try again.", 502);
+  }
+  return new OpenRouterError("The AI could not finish this right now. Please try again in a minute.", 503);
 }
 
 async function callModel(
@@ -107,16 +133,18 @@ async function callModel(
     });
   } catch (err) {
     const timedOut = err instanceof DOMException && err.name === "TimeoutError";
-    throw new OpenRouterError(timedOut ? "timed out" : "could not reach OpenRouter", 502);
+    throw new OpenRouterError(timedOut ? "timed out" : "could not reach OpenRouter", timedOut ? 408 : 0);
   }
 
   const data = (await res.json().catch(() => null)) as {
     choices?: { message?: { content?: string } }[];
-    error?: { message?: string };
+    error?: { message?: string; code?: number };
   } | null;
 
   if (!res.ok || data?.error) {
-    throw new OpenRouterError(data?.error?.message ?? `HTTP ${res.status}`, res.status);
+    // OpenRouter can report an error inside a 200 reply, with its own code.
+    const status = typeof data?.error?.code === "number" ? data.error.code : res.status;
+    throw new OpenRouterError(data?.error?.message ?? `HTTP ${res.status}`, status);
   }
   const content = data?.choices?.[0]?.message?.content?.trim();
   if (!content) throw new OpenRouterError("empty answer", 502);

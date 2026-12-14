@@ -13,6 +13,10 @@ export type JobMeta = {
   level: EnglishLevel;
   country: string;
   variant: number;
+  /** The student's signature image (PNG data URL), if they signed. */
+  signature?: string;
+  /** Whether the AI rewords the answers for this student (only when there are several students). */
+  reword?: boolean;
 };
 export type Result =
   | ({ status: "queued" } & JobMeta)
@@ -56,19 +60,19 @@ export function CopiesPanel({
   }
 
   return (
-    <div className="mx-auto w-full max-w-[820px] space-y-3">
+    <div className="space-y-3">
       {[...byStudent.entries()].map(([rowId, list]) => {
         const done = list.filter((r) => r.status === "done").length;
         return (
           <section
             key={rowId}
-            className={`overflow-hidden rounded-[12px] border bg-card transition-colors duration-300 ${
+            className={`overflow-hidden rounded-[18px] border bg-white/60 transition-colors duration-300 ${
               highlightRow === rowId ? "border-accent" : "border-line"
             }`}
           >
             <div className="flex items-center gap-3 border-b border-line px-4 py-3">
-              <h3 className="min-w-0 flex-1 truncate text-[15px] font-medium">{list[0].name}</h3>
-              <span className="font-mono text-[12px] tabular-nums text-ink-3">
+              <h3 className="min-w-0 flex-1 truncate text-[17px] font-semibold">{list[0].name}</h3>
+              <span className="text-[12px] tabular-nums text-ink-3">
                 {done} of {list.length} written
               </span>
               {done > 0 && (
@@ -83,9 +87,9 @@ export function CopiesPanel({
                 <li key={r.unitId} className="flex min-h-12 items-center gap-3 px-4 py-2">
                   <Status status={r.status} />
                   <div className="min-w-0 flex-1">
-                    <span className="mr-2 font-mono text-[12px] text-ink-3">{r.unitCode}</span>
+                    <span className="mr-2 text-[12px] text-ink-3">{r.unitCode}</span>
                     <span className="text-[14px] text-ink">{r.unitTitle}</span>
-                    {r.status === "error" && <div className="text-[13px] text-negative">{r.error}</div>}
+                    {r.status === "error" && <div className="text-[14px] text-negative">{r.error}</div>}
                   </div>
                   {r.status === "done" && (
                     <>

@@ -21,6 +21,8 @@ export type UnitInfo = {
   assessment: AssessmentInfo | null;
   /** Saved answers for this unit's questions, by question id. Cleared when the assessment is replaced. */
   answers: Record<string, string>;
+  /** When the answers were last saved (ISO date). */
+  answersSavedAt?: string;
 };
 
 export type CourseInfo = {
