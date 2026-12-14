@@ -14,6 +14,7 @@ import { CopiesPanel, jobKey, type DoneResult, type JobMeta, type Result } from 
 import { BRIEF_KEY, COUNTRY_KEY, LEVEL_KEY, type GlobalBrief, formatDate, isDateField, isSignatureField, newRow, StudentsTable, type Row, type RowProgress } from "./students-table";
 import { answerKey, UnitsPanel, type ReadyUnit } from "./units-panel";
 import { SavedAnswersModal } from "./saved-answers-modal";
+import { createTypewriter, liveFraction, streamAnswers, waitingFraction } from "./live-answers";
 import { CopyEditor } from "./copy-editor";
 
 const CONCURRENCY = 3;
@@ -91,6 +92,8 @@ export function WriteWorkspace({ initialCourses }: { initialCourses: CourseInfo[
     setAnswersState(answersRef.current);
   };
   const [answering, setAnswering] = useState<Set<string>>(new Set());
+  // How far along each answer being written is (0 to 1), for the progress bars.
+  const [liveProgress, setLiveProgress] = useState<Record<string, number>>({});
   const [answerErrors, setAnswerErrors] = useState<Record<string, string>>({});
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
 
@@ -182,38 +185,71 @@ export function WriteWorkspace({ initialCourses }: { initialCourses: CourseInfo[
     let failed = 0;
     for (let i = 0; i < targets.length; i += ANSWER_CHUNK) {
       const chunk = targets.slice(i, i + ANSWER_CHUNK);
+      // Boxes this run may fill: all of them when rewriting, otherwise only the empty ones.
+      const claimed = chunk.filter((q) => overwrite || !answersRef.current[answerKey(uid, q.id)]?.trim());
+      const before = Object.fromEntries(claimed.map((q) => [q.id, answersRef.current[answerKey(uid, q.id)] ?? ""]));
+      const setBoxes = (texts: Record<string, string>) =>
+        updateAnswers((prev) => {
+          const next = { ...prev };
+          for (const q of claimed) if (q.id in texts) next[answerKey(uid, q.id)] = texts[q.id];
+          return next;
+        });
+      // A rewrite starts from an empty box, so the new answer is seen being written.
+      if (overwrite) setBoxes(Object.fromEntries(claimed.map((q) => [q.id, ""])));
+      // Words are typed into the boxes at a steady pace; the bars move with the words, or with time while
+      // the AI is still thinking, so nothing ever looks stuck.
+      const typewriter = createTypewriter(setBoxes);
+      const started = Date.now();
+      const showProgress = () =>
+        setLiveProgress((prev) => {
+          const next = { ...prev };
+          for (const q of chunk) {
+            const k = answerKey(uid, q.id);
+            next[k] = Math.max(prev[k] ?? 0, waitingFraction(Date.now() - started), liveFraction(typewriter.shownLength(q.id)));
+          }
+          return next;
+        });
+      const progressTimer = setInterval(showProgress, 250);
       try {
-        const data = await api<{ answers: Record<string, string> }>("/api/answer", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
+        const got = await streamAnswers(
+          {
             courseId: course.id,
             unitId: uid,
             questions: chunk.map((q) => ({ id: q.id, number: q.number, text: q.text })),
             brief: answerBrief,
             level: answerStyle.level,
             country: answerStyle.country,
-          }),
-        });
-        const got = data.answers ?? {};
+          },
+          (partial) => typewriter.setTarget(partial),
+        );
         failed += chunk.filter((q) => !got[q.id]).length;
-        updateAnswers((prev) => {
+        // Type out the rest, then set the final, checked answers; a box the AI did not answer goes back.
+        await typewriter.finish(Object.fromEntries(claimed.filter((q) => got[q.id]).map((q) => [q.id, got[q.id]])));
+        setBoxes(Object.fromEntries(claimed.map((q) => [q.id, got[q.id] ?? before[q.id]])));
+        // Fill the bars to the end and let them show it for a moment before they go.
+        clearInterval(progressTimer);
+        setLiveProgress((prev) => {
           const next = { ...prev };
-          for (const [qid, text] of Object.entries(got)) {
-            const k = answerKey(uid, qid);
-            if (overwrite || !next[k]?.trim()) next[k] = text;
-          }
+          for (const q of chunk) next[answerKey(uid, q.id)] = 1;
           return next;
         });
-        await saveUnitAnswers(uid);
+        await Promise.all([saveUnitAnswers(uid), new Promise((done) => setTimeout(done, 400))]);
       } catch (err) {
+        typewriter.stop();
+        setBoxes(before);
         failed += chunk.length;
         const message = err instanceof Error ? err.message : "Could not write answers.";
         setAnswerErrors((prev) => ({ ...prev, [uid]: message }));
       } finally {
+        clearInterval(progressTimer);
         setAnswering((prev) => {
           const next = new Set(prev);
           chunk.forEach((q) => next.delete(answerKey(uid, q.id)));
+          return next;
+        });
+        setLiveProgress((prev) => {
+          const next = { ...prev };
+          chunk.forEach((q) => delete next[answerKey(uid, q.id)]);
           return next;
         });
       }
@@ -556,6 +592,7 @@ export function WriteWorkspace({ initialCourses }: { initialCourses: CourseInfo[
                 setAnswer={(k, text) => updateAnswers((prev) => ({ ...prev, [k]: text }))}
                 onAnswerBlur={(uid) => void saveUnitAnswers(uid)}
                 answering={answering}
+                liveProgress={liveProgress}
                 answerErrors={answerErrors}
                 expanded={units.length === 1 ? new Set([units[0].id]) : expanded}
                 setExpanded={setExpanded}

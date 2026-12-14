@@ -17,6 +17,7 @@ export function UnitsPanel({
   setAnswer,
   onAnswerBlur,
   answering,
+  liveProgress,
   answerErrors,
   expanded,
   setExpanded,
@@ -28,6 +29,8 @@ export function UnitsPanel({
   setAnswer: (key: string, text: string) => void;
   onAnswerBlur: (unitId: string) => void;
   answering: Set<string>;
+  /** 0 to 1 for each answer being written, keyed like answers. */
+  liveProgress: Record<string, number>;
   answerErrors: Record<string, string>;
   expanded: Set<string>;
   setExpanded: (s: Set<string>) => void;
@@ -41,12 +44,16 @@ export function UnitsPanel({
   );
   const total = units.reduce((n, u) => n + u.assessment.questions.length, 0);
 
-  // Progress of a "write answers" run: how many questions were missing when it started.
-  const [job, setJob] = useState<{ startMissing: number; count: number } | null>(null);
-  const jobDone = job ? Math.min(job.count, Math.max(0, job.startMissing - missing.length)) : 0;
+  // A "write all" or "write this unit" run: which answers it writes, and for which unit (null = all units).
+  const [job, setJob] = useState<{ keys: string[]; unitId: string | null } | null>(null);
+  // Finished answers count fully; answers being written count by how far along they are.
+  const jobDone = job ? job.keys.filter((k) => !answering.has(k)).length : 0;
+  const jobFraction = job
+    ? job.keys.reduce((sum, k) => sum + (answering.has(k) ? (liveProgress[k] ?? 0) : 1), 0) / job.keys.length
+    : 0;
 
-  async function runJob(count: number, work: () => Promise<void>) {
-    setJob({ startMissing: missing.length, count });
+  async function runJob(keys: string[], unitId: string | null, work: () => Promise<void>) {
+    setJob({ keys, unitId });
     try {
       await work();
     } finally {
@@ -55,7 +62,7 @@ export function UnitsPanel({
   }
 
   async function writeAllMissing() {
-    await runJob(missing.length, async () => {
+    await runJob(missing.map(({ u, q }) => answerKey(u.id, q.id)), null, async () => {
       for (const u of units) {
         const ids = u.assessment.questions.filter((q) => !answers[answerKey(u.id, q.id)]?.trim()).map((q) => q.id);
         if (ids.length) await onWrite(u.id, ids, false);
@@ -94,8 +101,8 @@ export function UnitsPanel({
             disabled={disabled || busy || missing.length === 0}
             onClick={() => void writeAllMissing()}
           >
-            {busy && <SpinnerIcon />}
-            {busy
+            {job?.unitId === null && <SpinnerIcon />}
+            {job?.unitId === null
               ? "Writing answers"
               : missing.length === 0
                 ? "All answered"
@@ -106,13 +113,12 @@ export function UnitsPanel({
         </div>
       </div>
       <p className="mb-6 text-[14px] text-ink-3">Questions left blank stay blank in the copies.</p>
-      {job && job.count > 1 && (
+      {job && job.keys.length > 1 && (
         <div className="mb-6 rounded-[18px] border border-line bg-white/60 px-5 py-4">
           <ProgressBar
             progress={{
-              // Answers arrive a few at a time; show a little movement before the first ones land.
-              percent: Math.max(4, (jobDone / job.count) * 100),
-              label: `Writing answers · ${jobDone} of ${job.count} done`,
+              percent: Math.max(2, jobFraction * 100),
+              label: `Writing answers · ${jobDone} of ${job.keys.length} done`,
             }}
           />
         </div>
@@ -141,7 +147,6 @@ export function UnitsPanel({
                     <span className="text-[12px] text-ink-3">{u.code}</span>
                     <span className="block truncate text-[17px] font-semibold text-ink">{u.title}</span>
                   </span>
-                  {unitBusy && <SpinnerIcon className="shrink-0 text-accent" />}
                   <span
                     className={`shrink-0 text-[12px] tabular-nums ${
                       qs.length > 0 && answered === qs.length ? "text-positive" : "text-ink-3"
@@ -163,10 +168,16 @@ export function UnitsPanel({
                         type="button"
                         className={`${btnGhost} ml-auto`}
                         disabled={disabled || unitBusy || unitMissing.length === 0}
-                        onClick={() => void runJob(unitMissing.length, () => onWrite(u.id, unitMissing, false))}
+                        onClick={() =>
+                          void runJob(
+                            unitMissing.map((id) => answerKey(u.id, id)),
+                            u.id,
+                            () => onWrite(u.id, unitMissing, false),
+                          )
+                        }
                       >
-                        {unitBusy ? <SpinnerIcon className="text-accent" /> : <RetryIcon className="text-ink-3" />}
-                        {unitMissing.length === 0 ? "Unit answered" : `Write ${unitMissing.length} answers for this unit`}
+                        {job?.unitId === u.id ? <SpinnerIcon className="text-accent" /> : <RetryIcon className="text-ink-3" />}
+                        {unitMissing.length === 0 ? "Unit answered" : `Write ${unitMissing.length} ${unitMissing.length === 1 ? "answer" : "answers"} for this unit`}
                       </button>
                     )}
                   </div>
@@ -199,10 +210,12 @@ export function UnitsPanel({
                             <div className="relative mt-2">
                               <textarea
                                 aria-label={`Answer for ${u.code} question ${q.number}`}
-                                placeholder={isBusy ? "Writing" : "Answer"}
+                                placeholder={isBusy ? "Writing…" : "Answer"}
                                 value={value}
                                 maxLength={LIMITS.answerChars}
-                                disabled={disabled || isBusy}
+                                readOnly={isBusy}
+                                aria-busy={isBusy || undefined}
+                                disabled={disabled}
                                 rows={
                                   value
                                     ? Math.min(12, Math.max(3, Math.ceil(value.length / 90) + value.split("\n").length))
@@ -219,9 +232,24 @@ export function UnitsPanel({
                                 onClick={() => void onWrite(u.id, [q.id], true)}
                               >
                                 {isBusy ? <SpinnerIcon width={14} height={14} /> : <RetryIcon width={14} height={14} />}
-                                {value ? "Rewrite" : "Write"}
+                                {isBusy ? "Writing" : value ? "Rewrite" : "Write"}
                               </button>
                             </div>
+                            {isBusy && (
+                              <div
+                                role="progressbar"
+                                aria-label={`Writing answer ${q.number}`}
+                                aria-valuemin={0}
+                                aria-valuemax={100}
+                                aria-valuenow={Math.round((liveProgress[key] ?? 0) * 100)}
+                                className="mt-2 h-1 overflow-hidden rounded-full bg-raised"
+                              >
+                                <div
+                                  className="h-full origin-left rounded-full bg-accent transition-transform duration-300 ease-out"
+                                  style={{ transform: `scaleX(${Math.max(0.03, liveProgress[key] ?? 0)})` }}
+                                />
+                              </div>
+                            )}
                           </li>
                         );
                       })}

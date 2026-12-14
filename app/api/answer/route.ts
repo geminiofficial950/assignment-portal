@@ -1,4 +1,4 @@
-import { chat, OpenRouterError, parseJsonObject } from "@/lib/openrouter";
+import { chat, chatStream, OpenRouterError, parseJsonObject } from "@/lib/openrouter";
 import { handleError } from "@/lib/api";
 import { getAssessment } from "@/lib/store";
 import { LIMITS } from "@/lib/types";
@@ -87,31 +87,59 @@ Assessment document (for context):
 ${documentText}
 """`;
 
-  try {
-    const answers = await chat(
-      [
-        { role: "system", content: system },
-        { role: "user", content: user },
-      ],
-      {
-        temperature: 0.2, // accuracy over variety; students get variety when copies are written
-        maxTokens: 8000,
-        // Reject replies that are not JSON or that answer none of the questions, so the next model is tried.
-        parse: (text) => {
-          const parsed = parseJsonObject(text);
-          const out: Record<string, string> = {};
-          for (const a of Array.isArray(parsed.answers) ? parsed.answers : []) {
-            if (!a || typeof a !== "object") continue;
-            const { id, answer } = a as Record<string, unknown>;
-            if (typeof id === "string" && ids.has(id) && typeof answer === "string" && answer.trim()) {
-              out[id] = answer.trim().slice(0, LIMITS.answerChars);
-            }
-          }
-          if (Object.keys(out).length === 0) throw new Error("no usable answers");
-          return out;
-        },
+  const messages = [
+    { role: "system" as const, content: system },
+    { role: "user" as const, content: user },
+  ];
+  const options = {
+    temperature: 0.2, // accuracy over variety; students get variety when copies are written
+    maxTokens: 8000,
+    // Reject replies that are not JSON or that answer none of the questions, so the next model is tried.
+    parse: (text: string) => {
+      const parsed = parseJsonObject(text);
+      const out: Record<string, string> = {};
+      for (const a of Array.isArray(parsed.answers) ? parsed.answers : []) {
+        if (!a || typeof a !== "object") continue;
+        const { id, answer } = a as Record<string, unknown>;
+        if (typeof id === "string" && ids.has(id) && typeof answer === "string" && answer.trim()) {
+          out[id] = answer.trim().slice(0, LIMITS.answerChars);
+        }
+      }
+      if (Object.keys(out).length === 0) throw new Error("no usable answers");
+      return out;
+    },
+  };
+
+  // Live mode: send the model's text as it is written, so answers appear word by word.
+  // Lines of JSON: {"delta":"…"} … then {"done":true,"answers":{…}} or {"error":"…"}; {"restart":true} if a model fails part way.
+  if (raw.stream === true) {
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        const send = (event: object) => controller.enqueue(encoder.encode(JSON.stringify(event) + "\n"));
+        try {
+          const answers = await chatStream(
+            messages,
+            options,
+            (delta) => send({ delta }),
+            () => send({ restart: true }),
+          );
+          send({ done: true, answers });
+        } catch (err) {
+          if (!(err instanceof OpenRouterError)) console.error("answer failed", err);
+          send({ error: err instanceof OpenRouterError ? err.message : "Something went wrong while writing answers." });
+        } finally {
+          controller.close();
+        }
       },
-    );
+    });
+    return new Response(stream, {
+      headers: { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store", "X-Accel-Buffering": "no" },
+    });
+  }
+
+  try {
+    const answers = await chat(messages, options);
     return Response.json({ answers });
   } catch (err) {
     if (err instanceof OpenRouterError) return error(err.message, err.status);

@@ -164,3 +164,140 @@ export function parseJsonObject(text: string): Record<string, unknown> {
     throw new OpenRouterError("reply had malformed JSON", 502);
   }
 }
+
+/**
+ * Like chat(), but streams the reply: onDelta receives each new piece of text as the model writes it.
+ * If a model fails, the next one is tried; onRestart tells the caller to clear what was shown so far.
+ */
+export async function chatStream<T = string>(
+  messages: ChatMessage[],
+  options: ChatOptions<T>,
+  onDelta: (text: string) => void,
+  onRestart: () => void,
+): Promise<T> {
+  const apiKey = process.env.OPENROUTER_API_KEY;
+  if (!apiKey) {
+    throw new OpenRouterError("The AI key is missing. Add OPENROUTER_API_KEY in the server settings.", 500);
+  }
+  const tried = new Set<string>();
+  const failures: Failure[] = [];
+  const stopNow = () => failures.some(isAccountProblem);
+  let shown = false;
+
+  const attempt = async (model: string): Promise<{ ok: true; value: T } | { ok: false }> => {
+    tried.add(model);
+    if (shown) {
+      onRestart();
+      shown = false;
+    }
+    try {
+      const text = await streamModel(apiKey, model, messages, options, (d) => {
+        shown = true;
+        onDelta(d);
+      });
+      return { ok: true, value: options.parse ? options.parse(text) : (text as T) };
+    } catch (err) {
+      const failure: Failure = {
+        status: err instanceof OpenRouterError ? err.status : 0,
+        message: err instanceof Error ? err.message : String(err),
+      };
+      failures.push(failure);
+      console.warn(`[openrouter] ${model} failed while streaming (${failure.status}): ${failure.message}`);
+      return { ok: false };
+    }
+  };
+
+  for (const model of PREFERRED_MODELS) {
+    if (tried.size >= MAX_ATTEMPTS || stopNow()) break;
+    const r = await attempt(model);
+    if (r.ok) return r.value;
+  }
+  if (!stopNow()) {
+    for (const model of await discoverFreeChatModels()) {
+      if (tried.size >= MAX_ATTEMPTS || stopNow()) break;
+      if (tried.has(model)) continue;
+      const r = await attempt(model);
+      if (r.ok) return r.value;
+    }
+  }
+  console.error("[openrouter] all models failed while streaming", failures);
+  throw friendlyError(failures);
+}
+
+/** Reads OpenRouter's server-sent events and returns the full text, reporting each piece as it arrives. */
+async function streamModel(
+  apiKey: string,
+  model: string,
+  messages: ChatMessage[],
+  options: { temperature?: number; maxTokens?: number },
+  onDelta: (text: string) => void,
+): Promise<string> {
+  let res: Response;
+  try {
+    res = await fetch(ENDPOINT, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json", "X-Title": "Assessment writer" },
+      body: JSON.stringify({
+        model,
+        messages,
+        temperature: options.temperature ?? 0.7,
+        max_tokens: options.maxTokens ?? 8000,
+        stream: true,
+      }),
+      signal: AbortSignal.timeout(ATTEMPT_TIMEOUT_MS),
+    });
+  } catch (err) {
+    const timedOut = err instanceof DOMException && err.name === "TimeoutError";
+    throw new OpenRouterError(timedOut ? "timed out" : "could not reach OpenRouter", timedOut ? 408 : 0);
+  }
+  if (!res.ok || !res.body) {
+    const data = (await res.json().catch(() => null)) as { error?: { message?: string; code?: number } } | null;
+    const status = typeof data?.error?.code === "number" ? data.error.code : res.status;
+    throw new OpenRouterError(data?.error?.message ?? `HTTP ${res.status}`, status);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let text = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let end = buffer.indexOf("\n");
+      while (end !== -1) {
+        const line = buffer.slice(0, end).trim();
+        buffer = buffer.slice(end + 1);
+        end = buffer.indexOf("\n");
+        if (!line.startsWith("data:")) continue; // comments like ": OPENROUTER PROCESSING"
+        const payload = line.slice(5).trim();
+        if (payload === "[DONE]") return finish(text);
+        let event: { error?: { message?: string; code?: number }; choices?: { delta?: { content?: string } }[] };
+        try {
+          event = JSON.parse(payload);
+        } catch {
+          continue;
+        }
+        if (event.error) {
+          throw new OpenRouterError(event.error.message ?? "stream error", event.error.code ?? 502);
+        }
+        const piece = event.choices?.[0]?.delta?.content;
+        if (piece) {
+          text += piece;
+          onDelta(piece);
+        }
+      }
+    }
+  } catch (err) {
+    if (err instanceof OpenRouterError) throw err;
+    const timedOut = err instanceof DOMException && err.name === "TimeoutError";
+    throw new OpenRouterError(timedOut ? "timed out" : "the reply stopped part way", timedOut ? 408 : 502);
+  }
+  return finish(text);
+}
+
+function finish(text: string): string {
+  if (!text.trim()) throw new OpenRouterError("empty answer", 502);
+  return text.trim();
+}
