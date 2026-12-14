@@ -1,6 +1,7 @@
 "use client";
 
 import type { CourseInfo } from "@/lib/course-types";
+import { friendlyStatus, OFFLINE_MESSAGE } from "./errors";
 
 export type UploadProgress = { percent: number; label: string };
 
@@ -85,7 +86,7 @@ export function uploadAssessment(
     xhr.onload = () => {
       if (xhr.status !== 200) {
         // Errors found before the work starts come back as plain JSON.
-        let message = `Upload failed (${xhr.status})`;
+        let message = friendlyStatus(xhr.status);
         try {
           message = JSON.parse(xhr.responseText).error ?? message;
         } catch {
@@ -96,7 +97,7 @@ export function uploadAssessment(
       readLines();
       finish(() => reject(new Error("The upload stopped before it finished. Try again.")));
     };
-    xhr.onerror = () => finish(() => reject(new Error("Could not reach the server. Check your connection.")));
+    xhr.onerror = () => finish(() => reject(new Error(OFFLINE_MESSAGE)));
 
     onProgress({ percent: 0, label: "Uploading 0%" });
     const form = new FormData();

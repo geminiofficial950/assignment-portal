@@ -4,6 +4,7 @@
 // 44px touch targets, 18px cards with a hairline border, press state scale(0.95).
 import type { CSSProperties, ReactNode } from "react";
 import { CheckIcon, ChevronIcon } from "./icons";
+import { friendlyStatus, OFFLINE_MESSAGE } from "./errors";
 
 const press = "transition-[background-color,color,border-color,transform] duration-150 active:scale-95";
 
@@ -146,8 +147,14 @@ export function Segmented<T extends string>({
 
 /** Calls an API route and returns its JSON, throwing the route's error message on failure. */
 export async function api<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, init);
+  let res: Response;
+  try {
+    res = await fetch(url, init);
+  } catch {
+    throw new Error(OFFLINE_MESSAGE);
+  }
   const data = await res.json().catch(() => null);
-  if (!res.ok) throw new Error(data?.error ?? `Request failed (${res.status})`);
+  // The server's own message is already short and plain; otherwise explain the status.
+  if (!res.ok) throw new Error(data?.error ?? friendlyStatus(res.status));
   return data as T;
 }

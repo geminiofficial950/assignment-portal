@@ -8,7 +8,7 @@ const globalForMongo = globalThis as unknown as { _mongoClient?: Promise<MongoCl
 export async function getDb(): Promise<Db> {
   const uri = process.env.MONGODB_URI;
   if (!uri) throw new Error("MONGODB_URI is not set. Add it to .env (and to the Vercel project settings).");
-  globalForMongo._mongoClient ??= new MongoClient(uri, { maxPoolSize: 10 }).connect().catch((err) => {
+  globalForMongo._mongoClient ??= new MongoClient(uri, { maxPoolSize: 10, serverSelectionTimeoutMS: 10_000 }).connect().catch((err) => {
     globalForMongo._mongoClient = undefined; // let the next request try again
     throw err;
   });
