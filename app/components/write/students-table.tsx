@@ -622,9 +622,9 @@ function DetailInput({ field: f, value, onChange }: { field: StudentField; value
               ? "• I declare that this work is my own\n• I have not copied anyone else’s work"
               : kind === "list"
                 ? "1. First item\n2. Second item"
-                : f.hint
-                  ? `e.g. ${f.hint}`
-                  : undefined
+                : kind === "long"
+                  ? "Write the answer in a few sentences"
+                  : promptFor(f)
           }
           onFocus={() => {
             if (isList && !value) onChange(marker(1));
@@ -652,7 +652,7 @@ function DetailInput({ field: f, value, onChange }: { field: StudentField; value
           type={kind === "date" ? "date" : kind === "time" ? "time" : "text"}
           value={value}
           maxLength={200}
-          placeholder={kind === "text" && f.hint ? `e.g. ${f.hint}` : undefined}
+          placeholder={kind === "text" ? promptFor(f) : undefined}
           onChange={(e) => onChange(e.target.value)}
           className={`${inputBase} h-9 text-[14px]`}
         />
@@ -660,4 +660,17 @@ function DetailInput({ field: f, value, onChange }: { field: StudentField; value
       {noteEl}
     </label>
   );
+}
+
+/**
+ * What to type, never a made-up example: "Enter supervisor name". A question ("If yes to nurse, who?")
+ * asks for the answer instead.
+ */
+function promptFor(f: StudentField): string {
+  const label = f.label.replace(/[:?]\s*$/, "").trim();
+  if (/\?\s*$/.test(f.label) || label.split(/\s+/).length > 5) return "Type the answer";
+  return `Enter ${label
+    .split(/\s+/)
+    .map((w) => (/^[A-Z]{2,}$/.test(w) || /^([A-Z]\.){2,}/.test(w) ? w : w.toLowerCase()))
+    .join(" ")}`;
 }
