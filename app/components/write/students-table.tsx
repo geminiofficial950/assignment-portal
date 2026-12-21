@@ -8,7 +8,8 @@ import { ENGLISH_LEVELS, type EnglishLevel } from "@/lib/writing-style";
 import { AlertIcon, CheckIcon, ClipboardIcon, PenIcon, PlusIcon, SpinnerIcon, XIcon } from "../icons";
 import { BriefModal } from "./brief-modal";
 import { SignatureModal } from "./signature-modal";
-import { btnGhost, btnIcon, btnPrimarySmall, btnSecondary } from "../ui";
+import { btnGhost, btnIcon, btnPrimarySmall, btnSecondary, inputBase } from "../ui";
+import { Modal } from "../unit-modal";
 
 export type Row = { id: string; values: Record<string, string> };
 /** Progress of one student's copies across the selected units. */
@@ -48,14 +49,12 @@ export const isSignatureField = (f: StudentField) => /signature|\bsign(ed)?\b/i.
  * the trainer's profile and never appear as columns), so it says so.
  */
 const columnLabel = (f: StudentField) =>
-  isOptionalField(f)
-    ? `${f.label} (optional)`
-    : isSignatureField(f) && !/student|learner|candidate/i.test(f.label)
+  isSignatureField(f) && !/student|learner|candidate/i.test(f.label)
       ? `Student ${f.label.charAt(0).toLowerCase()}${f.label.slice(1)}`
       : f.label;
 
-/** Workplace supervisor details: a column, but a student can be written without them. */
-export const isOptionalField = (f: StudentField) => f.owner === "supervisor";
+/** Supervisor details and blanks inside tasks: filled in from the "More" popup, and never required. */
+export const isOptionalField = (f: StudentField) => f.owner === "supervisor" || f.owner === "task";
 
 /** A column gets a calendar picker when its label is about a date. */
 export const isDateField = (f: StudentField) => /\bdate\b|\bdob\b/i.test(f.label);
@@ -90,6 +89,7 @@ const cellInput =
 
 export function StudentsTable({
   fields,
+  moreFields,
   rows,
   setRows,
   progress,
@@ -102,6 +102,8 @@ export function StudentsTable({
   disabled,
 }: {
   fields: StudentField[];
+  /** Optional details (supervisor, blanks inside tasks), filled in from each student's "More" popup. */
+  moreFields: StudentField[];
   rows: Row[];
   setRows: (r: Row[] | ((prev: Row[]) => Row[])) => void;
   progress: Record<string, RowProgress>;
@@ -120,6 +122,8 @@ export function StudentsTable({
   const [globalOpen, setGlobalOpen] = useState(false);
   const [briefFor, setBriefFor] = useState<string | null>(null);
   const [signFor, setSignFor] = useState<{ rowId: string; field: StudentField } | null>(null);
+  const [moreFor, setMoreFor] = useState<string | null>(null);
+  const moreRow = rows.find((r) => r.id === moreFor);
   const briefRow = rows.find((r) => r.id === briefFor);
   const signRow = signFor ? rows.find((r) => r.id === signFor.rowId) : undefined;
 
@@ -191,18 +195,26 @@ export function StudentsTable({
       </div>
 
       <div className="overflow-x-auto rounded-[18px] border border-line bg-white/60">
-        <table className="w-full border-collapse text-left">
+        {/* Fixed layout: the small columns keep their width and the details share the rest, so the
+            table fits the space; it scrolls sideways only when the details would get too narrow. */}
+        <table
+          className="w-full table-fixed border-collapse text-left"
+          style={{ minWidth: fields.length * 112 + 40 + (moreFields.length > 0 ? 110 : 0) + (showTrainers ? 150 : 0) + 100 + 56 }}
+        >
           <thead>
             <tr className="border-b border-line">
-              <th className="w-8 py-3 pl-4 text-[12px] font-normal text-ink-3">#</th>
+              <th className="w-10 py-3 pl-4 text-[12px] font-normal text-ink-3">#</th>
               {fields.map((f) => (
-                <th key={f.id} className="min-w-[150px] px-2 py-3 text-[12px] font-semibold text-ink-2">
+                <th key={f.id} className="px-2 py-3 text-[12px] font-semibold text-ink-2">
                   {columnLabel(f)}
                 </th>
               ))}
-              {showTrainers && <th className="min-w-[180px] px-2 py-3 text-[12px] font-semibold text-ink-2">Trainer</th>}
-              <th className="w-[120px] px-2 py-3 text-[12px] font-semibold text-ink-2">Brief</th>
-              <th className="w-[72px] py-3 pr-3">
+              {moreFields.length > 0 && (
+                <th className="w-[110px] whitespace-nowrap px-2 py-3 text-[12px] font-semibold text-ink-2">More details</th>
+              )}
+              {showTrainers && <th className="w-[150px] px-2 py-3 text-[12px] font-semibold text-ink-2">Trainer</th>}
+              <th className="w-[100px] px-2 py-3 text-[12px] font-semibold text-ink-2">Brief</th>
+              <th className="w-[56px] py-3 pr-3">
                 <span className="sr-only">Status</span>
               </th>
             </tr>
@@ -263,6 +275,22 @@ export function StudentsTable({
                       )}
                     </td>
                   ))}
+                  {moreFields.length > 0 && (
+                    <td className="px-1 py-1.5">
+                      <button
+                        type="button"
+                        className={btnGhost}
+                        aria-label={`More details, student ${i + 1}`}
+                        onClick={() => setMoreFor(row.id)}
+                      >
+                        <PlusIcon width={14} height={14} />
+                        More
+                        {filledCount(row, moreFields) > 0 && (
+                          <span className="tabular-nums text-ink-3">{filledCount(row, moreFields)}</span>
+                        )}
+                      </button>
+                    </td>
+                  )}
                   {showTrainers && (
                     <td className="px-1 py-1.5">
                       <select
@@ -332,7 +360,7 @@ export function StudentsTable({
             })}
             {rows.length === 0 && (
               <tr>
-                <td colSpan={fields.length + 3 + (showTrainers ? 1 : 0)} className="px-4 py-6 text-center text-[14px] text-ink-3">
+                <td colSpan={fields.length + 3 + (showTrainers ? 1 : 0) + (moreFields.length > 0 ? 1 : 0)} className="px-4 py-6 text-center text-[14px] text-ink-3">
                   No students yet
                 </td>
               </tr>
@@ -405,6 +433,15 @@ export function StudentsTable({
           onClose={() => setBriefFor(null)}
         />
       )}
+      {moreRow && (
+        <MoreDetailsModal
+          title={`More details for ${rowName(moreRow, fields) || `student ${rows.indexOf(moreRow) + 1}`}`}
+          fields={moreFields}
+          row={moreRow}
+          setValue={(key, value) => setValue(moreRow.id, key, value)}
+          onClose={() => setMoreFor(null)}
+        />
+      )}
       {signFor && signRow && (
         <SignatureModal
           title={`${signFor.field.label} for ${rowName(signRow, fields) || `student ${rows.indexOf(signRow) + 1}`}`}
@@ -442,5 +479,83 @@ export function StudentsTable({
         </div>
       )}
     </div>
+  );
+}
+
+const filledCount = (row: Row, fields: StudentField[]) => fields.filter((f) => row.values[f.id]?.trim()).length;
+
+const MORE_GROUPS: { owner: StudentField["owner"]; title: string }[] = [
+  { owner: "supervisor", title: "Workplace supervisor" },
+  { owner: "task", title: "Other details (case notes, reports, forms)" },
+];
+
+/**
+ * Every optional detail the assessments ask for, for one student. None is required: what is filled in
+ * goes into the copies, the rest stays blank.
+ */
+function MoreDetailsModal({
+  title,
+  fields,
+  row,
+  setValue,
+  onClose,
+}: {
+  title: string;
+  fields: StudentField[];
+  row: Row;
+  setValue: (key: string, value: string) => void;
+  onClose: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  const q = query.trim().toLowerCase();
+  const shown = fields.filter((f) => !q || f.label.toLowerCase().includes(q) || (f.section ?? "").toLowerCase().includes(q));
+
+  return (
+    <Modal eyebrow="Optional · fill in only what you need" title={title} onClose={onClose}>
+      <input
+        type="search"
+        aria-label="Search details"
+        placeholder={`Search ${fields.length} details, e.g. supervisor`}
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        className={`${inputBase} mb-4 h-9 text-[14px]`}
+      />
+      {shown.length === 0 && <p className="text-[14px] text-ink-3">No detail matches “{query.trim()}”.</p>}
+      <div className="space-y-5">
+        {MORE_GROUPS.map((g) => {
+          const items = shown.filter((f) => (f.owner === "supervisor" ? "supervisor" : "task") === g.owner);
+          if (items.length === 0) return null;
+          return (
+            <section key={g.title}>
+              <h3 className="mb-2 text-[12px] font-semibold text-ink-2">
+                {g.title} <span className="font-normal tabular-nums text-ink-3">{items.length}</span>
+              </h3>
+              <div className="grid gap-x-3 gap-y-2 sm:grid-cols-2">
+                {items.map((f) => (
+                  <label key={f.id} className="block min-w-0">
+                    <span className="mb-1 block truncate text-[12px] text-ink-3" title={f.section ? `${f.label} · ${f.section}` : f.label}>
+                      {f.label}
+                    </span>
+                    <input
+                      type={isDateField(f) ? "date" : "text"}
+                      value={row.values[f.id] ?? ""}
+                      maxLength={200}
+                      placeholder={isDateField(f) ? undefined : f.hint ? `e.g. ${f.hint}` : undefined}
+                      onChange={(e) => setValue(f.id, e.target.value)}
+                      className={`${inputBase} h-9 text-[14px]`}
+                    />
+                  </label>
+                ))}
+              </div>
+            </section>
+          );
+        })}
+      </div>
+      <div className="mt-6 flex justify-end">
+        <button type="button" className={btnPrimarySmall} onClick={onClose}>
+          Done
+        </button>
+      </div>
+    </Modal>
   );
 }
