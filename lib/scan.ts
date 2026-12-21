@@ -42,7 +42,8 @@ For each blank give:
 - "input": how it is filled in, as the document shows it:
    "check"  a tick box on its own (an item in a "tick the appropriate box" list, e.g. "Fall", "Sprain")
    "choice" pick one of the options under it (e.g. "First Aid provided?" with Yes / No); give them in "options"
-   "list"   several items, numbered or bulleted
+   "list"    several items, numbered (1. 2. 3.)
+   "bullets" several points, bulleted (•), e.g. a declaration of statements
    "long"   a few sentences ("Describe…", "State exactly what happened")
    "date", "time", or "text" for a short line
 - "options": only for "choice", the options as written, e.g. ["Yes", "No"].
@@ -175,7 +176,7 @@ type RawField = {
   options?: string[];
 };
 
-const KINDS: FieldKind[] = ["text", "long", "list", "date", "time", "check", "choice"];
+const KINDS: FieldKind[] = ["text", "long", "list", "bullets", "date", "time", "check", "choice"];
 
 async function scanFields(documentText: string, onAttempt: (model: string, attempt: number) => void): Promise<StudentField[]> {
   const lines = documentText.split("\n");
@@ -383,7 +384,7 @@ function isAboutStudent(label: string, line: number, lines: string[]): boolean {
  */
 function kindOf(f: RawField, n: number, lines: string[]): { kind: FieldKind; options?: string[] } {
   const doc = detectFieldKind(f.label, n, lines);
-  const docBoxes = doc.kind === "check" || doc.kind === "list" || (doc.kind === "choice" && doc.options?.join() !== "Yes,No");
+  const docBoxes = doc.kind === "check" || doc.kind === "list" || doc.kind === "bullets" || (doc.kind === "choice" && doc.options?.join() !== "Yes,No");
   if (docBoxes) return doc;
   if (f.input === "choice" && f.options && f.options.length >= 2) return { kind: "choice", options: f.options };
   if (doc.kind !== "text") return doc; // a yes/no question, a date, a time, a long answer

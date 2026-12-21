@@ -40,6 +40,7 @@ export function detectKind(label: string, line: number, lines: string[]): { kind
   // Options right under the label: "☐ Yes", "☐ No" (blank lines between are fine).
   const options: string[] = [];
   let listItems = 0;
+  let bulletItems = 0;
   for (let n = line + 1; line && n <= Math.min(lines.length, line + 14); n++) {
     const t = lines[n - 1].trim();
     if (!t) continue;
@@ -48,14 +49,19 @@ export function detectKind(label: string, line: number, lines: string[]): { kind
       options.push(opt.slice(0, 40));
       continue;
     }
-    if (options.length === 0 && /^(\d+[.)]|[a-z][.)]|[•●▪◦\-*])\s+/i.test(t)) {
+    if (options.length === 0 && /^(\d+[.)]|[a-z][.)])\s+/i.test(t)) {
       listItems++;
+      continue;
+    }
+    if (options.length === 0 && /^[•●▪◦\-*]\s+/.test(t)) {
+      bulletItems++;
       continue;
     }
     break;
   }
   if (options.length >= 2 && options.length <= 8) return { kind: "choice", options };
   if (listItems >= 2) return { kind: "list" };
+  if (bulletItems >= 2) return { kind: "bullets" };
   const ownIsLabel = own.trim().toLowerCase().startsWith(label.toLowerCase().slice(0, 40));
   if (isYesNoQuestion(label) || (ownIsLabel && isYesNoQuestion(own))) {
     // Options written without boxes (Word's check boxes are not in the text): short lines right under it.
@@ -77,6 +83,8 @@ const isYesNoQuestion = (label: string) =>
   /\?\s*$/.test(label.trim()) && !/\b(who|what|which|where|how|when|why)\b/i.test(label);
 
 function kindFromLabel(label: string): FieldKind {
+  // A declaration is a set of statements, written as bullet points in these documents.
+  if (/\bdeclar(e|ation)\b/i.test(label)) return "bullets";
   if (/\bdate\b|\bd\.?o\.?b\b/i.test(label)) return "date";
   if (/\btime\b/i.test(label) && !/\bday\b/i.test(label)) return "time";
   if (LONG.test(label)) return "long";
@@ -110,7 +118,9 @@ export function kindNote(kind: FieldKind): string {
     case "choice":
       return "Choose one, as ticked in the document";
     case "list":
-      return "One item per line; numbered as in the document";
+      return "One item per line; numbered 1. 2. 3. as in the document";
+    case "bullets":
+      return "One point per line; shown as bullet points (•) as in the document";
     case "long":
       return "A few sentences";
     case "date":
@@ -132,13 +142,11 @@ export function formatFieldValue(f: StudentField, value: string): string {
   const { kind, options } = inputFor(f);
   if (kind === "check") return "☑";
   if (kind === "choice") return (options ?? [v]).map((o) => `${o === v ? "☑" : "☐"} ${o}`).join("   ");
-  if (kind === "list") {
-    return v
-      .split(/\n+/)
-      .map((l) => l.trim().replace(/^(\d+[.)]|[•\-*])\s*/, ""))
-      .filter(Boolean)
-      .map((l, i) => `${i + 1}. ${l}`)
-      .join("; ");
+  if (kind === "list" || kind === "bullets") {
+    // One item per line, as a real list in the copy ("- " bullets or "1. " numbers).
+    return listItems(v)
+      .map((l, i) => (kind === "list" ? `${i + 1}. ${l}` : `- ${l}`))
+      .join("\n");
   }
   if (kind === "time") {
     const m = v.match(/^(\d{1,2}):(\d{2})$/);
@@ -148,4 +156,12 @@ export function formatFieldValue(f: StudentField, value: string): string {
     }
   }
   return v.replace(/\s*\n+\s*/g, " ");
+}
+
+/** The items of a list typed one per line, without the bullets or numbers the user may have typed. */
+export function listItems(value: string): string[] {
+  return value
+    .split(/\n+/)
+    .map((l) => l.trim().replace(/^(\d+[.)]|[•●▪◦\-*])\s*/, "").trim())
+    .filter(Boolean);
 }

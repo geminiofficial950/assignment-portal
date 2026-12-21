@@ -140,9 +140,19 @@ ${batch.map((q) => `key ${q.key}\nQuestion [${q.number}]: ${q.text}\nOriginal an
   return assemble(req, new Map(answered.map((q) => [q.key, rewritten.get(q.key)!])));
 }
 
+/**
+ * One student detail in the copy. A list (a declaration's bullet points, numbered items) goes under its
+ * label as a real list, the way the document shows it; anything else stays on one line.
+ */
+function detailLines(d: { label: string; value: string }): string[] {
+  const items = d.value.split("\n").map((l) => l.trim()).filter(Boolean);
+  const isList = items.length > 1 && items.every((l) => /^(- |\d+\. )/.test(l));
+  return isList ? [`**${d.label}:**`, "", ...items, ""] : [`**${d.label}:** ${items.join(" ")}`];
+}
+
 /** Builds the copy: title, student details, then every question with its answer (blank if none). */
 function assemble(req: ValidRequest, byIndex: Map<string, string>): string {
-  const lines = [`# ${req.title}`, "", ...req.details.map((d) => `**${d.label}:** ${d.value}`), ""];
+  const lines = [`# ${req.title}`, "", ...req.details.flatMap(detailLines), ""];
   req.questions.forEach((q, i) => {
     lines.push(`## ${q.number}. ${oneLine(q.text)}`, "");
     const answer = byIndex.get(`a${i + 1}`);

@@ -10,7 +10,7 @@ import { BriefModal } from "./brief-modal";
 import { SignatureModal } from "./signature-modal";
 import { btnGhost, btnIcon, btnPrimarySmall, btnSecondary, inputBase } from "../ui";
 import { Modal } from "../unit-modal";
-import { inputFor, kindNote } from "@/lib/fields";
+import { inputFor, kindNote, listItems } from "@/lib/fields";
 
 export type Row = { id: string; values: Record<string, string> };
 /** Progress of one student's copies across the selected units. */
@@ -556,7 +556,10 @@ function MoreDetailsModal({
 function DetailInput({ field: f, value, onChange }: { field: StudentField; value: string; onChange: (v: string) => void }) {
   const { kind, options } = inputFor(f);
   const note = kindNote(kind);
-  const wide = kind === "long" || kind === "list" || kind === "choice";
+  const isList = kind === "list" || kind === "bullets";
+  const wide = kind === "long" || isList || kind === "choice";
+  // Each line of a list starts with its marker, like the document: "• " or "1. ", "2. "…
+  const marker = (n: number) => (kind === "bullets" ? "• " : `${n}. `);
   const label = (
     <span className="mb-1 block truncate text-[12px] text-ink-3" title={f.section ? `${f.label} · ${f.section}` : f.label}>
       {f.label}
@@ -609,14 +612,40 @@ function DetailInput({ field: f, value, onChange }: { field: StudentField; value
   return (
     <label className={`block min-w-0 ${wide ? "sm:col-span-2" : ""}`}>
       {label}
-      {kind === "long" || kind === "list" ? (
+      {kind === "long" || isList ? (
         <textarea
-          rows={3}
+          rows={isList ? 4 : 3}
           value={value}
           maxLength={1000}
-          placeholder={kind === "list" ? "1. First item\n2. Second item" : f.hint ? `e.g. ${f.hint}` : undefined}
+          placeholder={
+            kind === "bullets"
+              ? "• I declare that this work is my own\n• I have not copied anyone else’s work"
+              : kind === "list"
+                ? "1. First item\n2. Second item"
+                : f.hint
+                  ? `e.g. ${f.hint}`
+                  : undefined
+          }
+          onFocus={() => {
+            if (isList && !value) onChange(marker(1));
+          }}
+          onKeyDown={(e) => {
+            if (!isList || e.key !== "Enter" || e.shiftKey) return;
+            e.preventDefault();
+            const el = e.currentTarget;
+            const before = value.slice(0, el.selectionStart);
+            const after = value.slice(el.selectionEnd);
+            const n = before.split("\n").length + 1;
+            const next = `${before}\n${marker(n)}${after}`;
+            onChange(next);
+            const caret = before.length + 1 + marker(n).length;
+            requestAnimationFrame(() => el.setSelectionRange(caret, caret));
+          }}
+          onBlur={() => {
+            if (isList && listItems(value).length === 0) onChange(""); // only markers typed
+          }}
           onChange={(e) => onChange(e.target.value)}
-          className={`${inputBase} h-auto py-2 text-[14px] leading-5`}
+          className={`${inputBase} h-auto py-2 text-[14px] leading-6`}
         />
       ) : (
         <input
