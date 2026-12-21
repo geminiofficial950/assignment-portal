@@ -95,6 +95,7 @@ For each answer: keep every fact and point, but write it fresh in this student's
 ${voice(req)}
 
 Keep any list as a list, one item per line starting with "- ".
+Keep the same number of points. When a line starts with a part's name and a colon (for example "Description: …" or "Life domain: Physical"), keep that name and colon at the start of the line, exactly as written: each part goes into its own box in the document.
 Reply with one JSON object only, no prose:
 { "answers": [ { "key": "a1", "answer": "..." } ] }
 Include every key you were given, exactly once. Do not add other keys.`;

@@ -39,12 +39,27 @@ export type StudentField = {
   source?: FieldSource;
 };
 
+/** One part of an answer box: where it goes in the Word file. */
+export type SlotPart = {
+  /** The column heading it is under ("Functional changes"); "" for a plain answer box. */
+  label: string;
+  /** Cells it is written in, as [row, cell] of the table. More than one: one point per cell. */
+  cells: [number, number][];
+  /** Tick boxes in the cell ("Physical", "Social"): the answer names the ones to tick. */
+  options?: string[];
+};
+
+/** Where a question's answer is written in the uploaded Word file: the table, and its parts. */
+export type AnswerSlot = { table: number; parts: SlotPart[] };
+
 /** A question or task in the assessment that each student has to answer. */
 export type Question = {
   id: string;
   /** Numbering as shown in the document, e.g. "1a" or "Q3 b". */
   number: string;
   text: string;
+  /** Word uploads only: the answer box in the document, so the answer is written there. */
+  slot?: AnswerSlot;
 };
 
 /** A question plus the shared answer or key points typed by the user (may be empty). */
@@ -53,7 +68,7 @@ export type QuestionWithAnswer = { number: string; text: string; answer: string 
 export const LIMITS = {
   /** Details (fields) one assessment can ask for. */
   fields: 80,
-  questions: 150,
+  questions: 300,
   questionChars: 2000,
   answerChars: 5000,
 } as const;

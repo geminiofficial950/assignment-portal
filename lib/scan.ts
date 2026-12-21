@@ -7,6 +7,7 @@ import { detectKind, extractDocumentText, MAX_DOCUMENT_CHARS, MAX_UPLOAD_BYTES }
 import { LIMITS, type FieldKind, type FieldOwner, type FieldSource, type Question, type StudentField } from "./types";
 import { MAX_UPLOAD_MB } from "./course-types";
 import { detectKind as detectFieldKind, looksLikeStudentDetail } from "./fields";
+import { readWordQuestions } from "./docx-template";
 
 const MAX_FIELDS = LIMITS.fields;
 const MAX_SECOND_PASS = 60;
@@ -115,15 +116,21 @@ export async function scanAssessment(file: File, onProgress?: (p: ScanProgress) 
   const onAttempt = (_model: string, attempt: number) =>
     onProgress?.({ stage: "scanning", chars: documentText.length, attempt });
 
+  // A Word workbook's questions are read from its answer boxes, so each answer can be written back into its
+  // own box. Only when none are found (no "Question" headings, or a PDF) does the AI list the questions.
+  const word = kind === "docx" ? await readWordQuestions(new Uint8Array(await file.arrayBuffer())).catch(() => null) : null;
+
   // A reply that is not valid JSON counts as a failure, so the next model is tried.
   const [parsed, fields] = await Promise.all([
-    chat(
-      [
-        { role: "system", content: QUESTIONS_PROMPT },
-        { role: "user", content: `Document:\n"""\n${documentText}\n"""` },
-      ],
-      { temperature: 0, maxTokens: 12000, parse: parseJsonObject, onAttempt },
-    ),
+    word && word.questions.length
+      ? Promise.resolve({ title: word.title, summary: `${word.questions.length} questions and tables to answer, read from the document.`, questions: null })
+      : chat(
+          [
+            { role: "system", content: QUESTIONS_PROMPT },
+            { role: "user", content: `Document:\n"""\n${documentText}\n"""` },
+          ],
+          { temperature: 0, maxTokens: 12000, parse: parseJsonObject, onAttempt },
+        ),
     scanFields(documentText, onAttempt),
   ]);
 
@@ -131,7 +138,7 @@ export async function scanAssessment(file: File, onProgress?: (p: ScanProgress) 
     title: cleanString(parsed.title, 120) || file.name.replace(/\.[^.]+$/, ""),
     summary: cleanString(parsed.summary, 300),
     fields,
-    questions: normalizeQuestions(parsed.questions),
+    questions: word && word.questions.length ? word.questions : normalizeQuestions(parsed.questions),
     documentText,
     truncated,
   };

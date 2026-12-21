@@ -165,6 +165,20 @@ export async function saveFile(fileName: string, bytes: Buffer, contentType: str
   return upload.id.toString();
 }
 
+/** Bytes [start, start + length) of a file saved by `saveFile`, and the file's whole size. */
+export async function readFilePart(id: string, start: number, length: number): Promise<{ bytes: Buffer; size: number }> {
+  if (!ObjectId.isValid(id)) throw new StoreError("The assessment file is missing. Upload it again.", 404);
+  const bucket = await files();
+  const _id = new ObjectId(id);
+  const info = await bucket.find({ _id }).next();
+  if (!info) throw new StoreError("The assessment file is missing. Upload it again.", 404);
+  const size = info.length;
+  if (start >= size) return { bytes: Buffer.alloc(0), size };
+  const chunks: Buffer[] = [];
+  for await (const chunk of bucket.openDownloadStream(_id, { start, end: Math.min(size, start + length) })) chunks.push(chunk as Buffer);
+  return { bytes: Buffer.concat(chunks), size };
+}
+
 /** Removes files saved by `saveFile`. Missing files are ignored. */
 export async function deleteFiles(ids: (string | undefined)[]) {
   const bucket = await files();
