@@ -39,3 +39,14 @@ export function requiredText(value: unknown, label: string, max: number): string
 }
 
 export const sameCode = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/** Refuses requests sent from other websites (a browser always sends Origin on cross-site POSTs). */
+export function sameOrigin(request: Request): boolean {
+  const origin = request.headers.get("origin");
+  if (!origin) return true;
+  try {
+    return new URL(origin).host === request.headers.get("host");
+  } catch {
+    return false;
+  }
+}

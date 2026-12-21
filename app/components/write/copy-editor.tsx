@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import type { Signatures } from "@/lib/markdown";
 import { Paper } from "../paper";
 import { DownloadIcon } from "../icons";
 import { btnPrimarySmall, btnSecondary } from "../ui";
@@ -31,13 +32,16 @@ function joinCopy(head: string, sections: Section[]): string {
  */
 export function CopyEditor({
   content,
-  signature,
+  signatures,
+  footer,
   onSave,
   onDownload,
   onDirtyChange,
 }: {
   content: string;
-  signature?: string;
+  signatures?: Signatures;
+  /** Fixed closing section (the trainer's details), shown after the answers and not editable. */
+  footer?: string;
   onSave: (content: string) => void;
   onDownload: (content: string) => void;
   onDirtyChange: (dirty: boolean) => void;
@@ -83,7 +87,7 @@ export function CopyEditor({
       </div>
 
       {/* Title, student details and signature: shown as they are, not editable. */}
-      <Paper markdown={head} signature={signature} />
+      <Paper markdown={head} signatures={signatures} />
 
       <div className="mx-auto mt-4 w-full max-w-[720px] space-y-6 rounded-[18px] border border-hairline bg-sheet px-8 py-8 sm:px-12">
         {sections.length === 0 && <p className="text-[14px] text-ink-3">This copy has no separate answers to edit.</p>}
@@ -100,6 +104,11 @@ export function CopyEditor({
           </section>
         ))}
       </div>
+      {footer && (
+        <div className="mt-4">
+          <Paper markdown={footer} signatures={signatures} />
+        </div>
+      )}
       <p className="mx-auto mt-3 max-w-[720px] text-[12px] text-ink-3">
         Lists: start a line with “- ”. Bold: wrap words in **double stars**.
       </p>

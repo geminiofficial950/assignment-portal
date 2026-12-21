@@ -1,4 +1,4 @@
-import { chat, OpenRouterError, parseJsonObject } from "@/lib/openrouter";
+import { chat, OpenRouterError, parseJsonObject, readAnswers } from "@/lib/openrouter";
 import { handleError, jsonError } from "@/lib/api";
 import { getAssessment } from "@/lib/store";
 import { AUSTRALIAN_CONTEXT } from "@/lib/context";
@@ -9,10 +9,16 @@ import { LIMITS, type GenerateResponse, type QuestionWithAnswer } from "@/lib/ty
 // AI calls can be slow on free models, and several models may be tried in turn.
 export const maxDuration = 300;
 
-const MAX_FIELDS = 12;
+const MAX_FIELDS = 16;
 const MAX_VALUE_CHARS = 200;
 /** Brief for all students plus the student's own brief. */
 const MAX_BRIEF_CHARS = 3200;
+/**
+ * Answers reworded per AI call, and how many calls run at once for one copy. Kept large because the
+ * free AI plan allows few requests a day.
+ */
+const REWORD_BATCH = 40;
+const REWORD_PARALLEL = 3;
 
 type ValidRequest = {
   title: string;
@@ -92,35 +98,43 @@ Reply with one JSON object only, no prose:
 { "answers": [ { "key": "a1", "answer": "..." } ] }
 Include every key you were given, exactly once. Do not add other keys.`;
 
-  const user = `Student: ${req.details.map((d) => `${d.label}: ${d.value}`).join(", ")}
+  const student = `Student: ${req.details.map((d) => `${d.label}: ${d.value}`).join(", ")}`;
 
-${answered.map((q) => `key ${q.key}\nQuestion [${q.number}]: ${q.text}\nOriginal answer: ${q.answer}`).join("\n\n")}`;
+  // Small batches written side by side: much faster than one very long reply, and a model
+  // that drops an answer only has a few to redo.
+  const batches: (typeof answered)[] = [];
+  for (let i = 0; i < answered.length; i += REWORD_BATCH) batches.push(answered.slice(i, i + REWORD_BATCH));
 
-  const keys = new Set(answered.map((q) => q.key));
-  const rewritten = await chat(
-    [
-      { role: "system", content: system },
-      { role: "user", content: user },
-    ],
-    {
-      temperature: 0.7, // reword per student, never change the facts
-      maxTokens: 16000,
-      // Every answered question must come back, otherwise the next model is tried.
-      parse: (text) => {
-        const json = parseJsonObject(text);
-        const out = new Map<string, string>();
-        for (const a of Array.isArray(json.answers) ? json.answers : []) {
-          if (!a || typeof a !== "object") continue;
-          const { key, answer } = a as Record<string, unknown>;
-          if (typeof key === "string" && keys.has(key) && typeof answer === "string" && answer.trim()) {
-            out.set(key, answer.trim());
-          }
-        }
-        if (out.size < keys.size) throw new Error(`rewrote ${out.size} of ${keys.size} answers`);
-        return out;
+  const rewordBatch = (batch: typeof answered) => {
+    const keys = new Set(batch.map((q) => q.key));
+    const user = `${student}
+
+${batch.map((q) => `key ${q.key}\nQuestion [${q.number}]: ${q.text}\nOriginal answer: ${q.answer}`).join("\n\n")}`;
+    return chat(
+      [
+        { role: "system", content: system },
+        { role: "user", content: user },
+      ],
+      {
+        temperature: 0.7, // reword per student, never change the facts
+        maxTokens: 12000,
+        // Every answered question must come back, otherwise the next model is tried.
+        parse: (text) => {
+          const json = parseJsonObject(text);
+          const out = new Map<string, string>();
+          for (const [key, answer] of readAnswers(json, "key")) if (keys.has(key)) out.set(key, answer);
+          if (out.size < keys.size) throw new Error(`rewrote ${out.size} of ${keys.size} answers`);
+          return out;
+        },
       },
-    },
-  );
+    );
+  };
+
+  const rewritten = new Map<string, string>();
+  for (let i = 0; i < batches.length; i += REWORD_PARALLEL) {
+    const done = await Promise.all(batches.slice(i, i + REWORD_PARALLEL).map(rewordBatch));
+    for (const m of done) for (const [k, v] of m) rewritten.set(k, v);
+  }
 
   return assemble(req, new Map(answered.map((q) => [q.key, rewritten.get(q.key)!])));
 }

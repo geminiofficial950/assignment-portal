@@ -6,20 +6,23 @@ import type { CourseInfo } from "@/lib/course-types";
 import type { GenerateRequest, StudentField } from "@/lib/types";
 import { DEFAULT_COUNTRY, type EnglishLevel } from "@/lib/writing-style";
 import { downloadDocx, downloadZip, safeFileName, type ExportItem } from "@/lib/export-docx";
-import { SIGNATURE_TOKEN } from "@/lib/markdown";
+import { SIGNATURE_TOKEN, type Signatures } from "@/lib/markdown";
 import { CheckIcon, DownloadIcon, SpinnerIcon } from "../icons";
 import { Modal } from "../unit-modal";
 import { api, btnPrimary, btnSecondary, card, glassBar, Hint, Segmented, SelectBox } from "../ui";
 import { CopiesPanel, jobKey, type DoneResult, type JobMeta, type Result } from "./copies-panel";
-import { BRIEF_KEY, COUNTRY_KEY, LEVEL_KEY, type GlobalBrief, formatDate, isDateField, isSignatureField, newRow, StudentsTable, type Row, type RowProgress } from "./students-table";
+import { BRIEF_KEY, COUNTRY_KEY, LEVEL_KEY, type GlobalBrief, formatDate, isDateField, isSignatureField, newRow, StudentsTable, trainerForRow, type Row, type RowProgress } from "./students-table";
 import { answerKey, UnitsPanel, type ReadyUnit } from "./units-panel";
 import { SavedAnswersModal } from "./saved-answers-modal";
 import { createTypewriter, liveFraction, streamAnswers, waitingFraction } from "./live-answers";
 import { CopyEditor } from "./copy-editor";
+import { isTrainerField, trainerBlock, trainerFieldValue, type TrainerInfo } from "@/lib/trainer-types";
 
 const CONCURRENCY = 3;
 /** Questions sent per /api/answer request. */
 const ANSWER_CHUNK = 8;
+/** /api/answer requests running at once for one unit. */
+const ANSWER_PARALLEL = 3;
 
 type Scope = "all" | "one";
 const STEPS = ["Course", "Students", "Answers", "Write"] as const;
@@ -33,7 +36,7 @@ function mergeFields(units: ReadyUnit[]): StudentField[] {
   for (const u of units) {
     for (const f of u.assessment.fields) {
       const id = fieldKey(f.label);
-      if (!merged.has(id)) merged.set(id, { id, label: f.label, hint: f.hint });
+      if (!merged.has(id)) merged.set(id, { id, label: f.label, hint: f.hint, owner: f.owner });
     }
   }
   return [...merged.values()];
@@ -53,7 +56,7 @@ function libraryFrom(courses: CourseInfo[]): Library {
 const isReady = (u: CourseInfo["units"][number]): u is ReadyUnit => Boolean(u.assessment);
 
 /** The Write page: four steps, one at a time. */
-export function WriteWorkspace({ initialCourses }: { initialCourses: CourseInfo[] }) {
+export function WriteWorkspace({ initialCourses, trainers }: { initialCourses: CourseInfo[]; trainers: TrainerInfo[] }) {
   const courses = initialCourses;
   const [step, setStep] = useState(0);
   // Nothing is chosen until the user picks a course.
@@ -68,7 +71,13 @@ export function WriteWorkspace({ initialCourses }: { initialCourses: CourseInfo[
   const scoped = !course ? [] : scope === "all" ? course.units : course.units.filter((u) => u.id === oneUnitId);
   const units = scoped.filter(isReady);
   const missingUnits = scoped.filter((u) => !u.assessment);
-  const fields = mergeFields(units);
+  // Columns in the students table are the student's own details; the trainer's details in the
+  // documents (name, signature…) are filled from the chosen trainer's profile instead.
+  // The trainer for all students; a student can have their own (see TRAINER_KEY), like the brief.
+  const [trainerId, setTrainerId] = useState("");
+  const allFields = mergeFields(units);
+  const fields = allFields.filter((f) => !isTrainerField(f));
+  const trainerFields = allFields.filter(isTrainerField);
 
   const [rows, setRows] = useState<Row[]>(() => Array.from({ length: 5 }, newRow));
   // The brief for all students carries the default English level and country.
@@ -112,7 +121,18 @@ export function WriteWorkspace({ initialCourses }: { initialCourses: CourseInfo[
   const eligible = units.filter((u) => u.assessment.questions.length === 0 || answeredIn(u) > 0);
   const filledRows = rows.filter((r) => fields.some((f) => r.values[f.id]?.trim()));
   // A student that has been started must have every detail the assessments ask for, signature included.
-  const missingFor = (r: Row) => fields.filter((f) => !r.values[f.id]?.trim());
+  const missingFor = (r: Row) => {
+    const missing = fields.filter((f) => !r.values[f.id]?.trim()).map((f) => f.label);
+    if (trainerFields.length > 0) {
+      const t = trainerForRow(r, trainers, trainerId);
+      if (!t) missing.push(`a trainer (the assessment asks for ${trainerFields.map((f) => f.label).join(", ")})`);
+      else {
+        const gaps = trainerFields.filter((f) => !trainerFieldValue(f, t, "date"));
+        if (gaps.length) missing.push(`${gaps.map((f) => f.label).join(", ")} in ${t.name}’s profile (add it in Trainers)`);
+      }
+    }
+    return missing;
+  };
   const incompleteRows = filledRows.filter((r) => missingFor(r).length > 0);
   const studentsReady = filledRows.length > 0 && incompleteRows.length === 0;
   const jobCount = filledRows.length * eligible.length;
@@ -183,8 +203,9 @@ export function WriteWorkspace({ initialCourses }: { initialCourses: CourseInfo[
     setExpanded((prev) => new Set(prev).add(uid));
 
     let failed = 0;
-    for (let i = 0; i < targets.length; i += ANSWER_CHUNK) {
-      const chunk = targets.slice(i, i + ANSWER_CHUNK);
+    const chunks: (typeof targets)[] = [];
+    for (let i = 0; i < targets.length; i += ANSWER_CHUNK) chunks.push(targets.slice(i, i + ANSWER_CHUNK));
+    const runChunk = async (chunk: typeof targets) => {
       // Boxes this run may fill: all of them when rewriting, otherwise only the empty ones.
       const claimed = chunk.filter((q) => overwrite || !answersRef.current[answerKey(uid, q.id)]?.trim());
       const before = Object.fromEntries(claimed.map((q) => [q.id, answersRef.current[answerKey(uid, q.id)] ?? ""]));
@@ -253,7 +274,13 @@ export function WriteWorkspace({ initialCourses }: { initialCourses: CourseInfo[
           return next;
         });
       }
-    }
+    };
+    // A few chunks are written side by side, so long units fill in several places at once.
+    let nextChunk = 0;
+    const worker = async () => {
+      while (nextChunk < chunks.length) await runChunk(chunks[nextChunk++]);
+    };
+    await Promise.all(Array.from({ length: Math.min(ANSWER_PARALLEL, chunks.length) }, worker));
     if (failed > 0) {
       setAnswerErrors((prev) => ({
         ...prev,
@@ -271,6 +298,8 @@ export function WriteWorkspace({ initialCourses }: { initialCourses: CourseInfo[
   async function writeOne(row: Row, meta: JobMeta) {
     const unit = units.find((u) => u.id === meta.unitId);
     if (!course || !unit) return;
+    const rowTrainer = trainerForRow(row, trainers, trainerId);
+    const today = formatDate(new Date().toISOString().slice(0, 10));
     const key = jobKey(meta.rowId, meta.unitId);
     setResults((r) => ({ ...r, [key]: { status: "writing", ...meta } }));
     const body: GenerateRequest = {
@@ -282,6 +311,8 @@ export function WriteWorkspace({ initialCourses }: { initialCourses: CourseInfo[
         unit.assessment.fields.map((f) => {
           const value = row.values[fieldKey(f.label)] ?? "";
           // The AI only sees a placeholder; the signature image is added in the preview and Word file.
+          // The trainer's details come from their profile, never from the table.
+          if (isTrainerField(f)) return [f.id, rowTrainer ? trainerFieldValue(f, rowTrainer, today) : ""];
           if (isSignatureField(f)) return [f.id, value ? SIGNATURE_TOKEN : ""];
           return [f.id, isDateField(f) ? formatDate(value) : value];
         }),
@@ -304,7 +335,7 @@ export function WriteWorkspace({ initialCourses }: { initialCourses: CourseInfo[
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
-      });
+      }, `Writing ${meta.name} · ${meta.unitCode}`);
       setResults((r) => ({ ...r, [key]: { status: "done", content: data.content, ...meta } }));
     } catch (err) {
       const error = err instanceof Error ? err.message : "Writing failed.";
@@ -342,6 +373,12 @@ export function WriteWorkspace({ initialCourses }: { initialCourses: CourseInfo[
           variant: i,
           reword: filledRows.length > 1,
           signature: fields.filter(isSignatureField).map((f) => row.values[f.id]).find(Boolean),
+          trainer: ((t) => {
+            if (!t) return undefined;
+            const block = trainerBlock(t);
+            // When the document has its own trainer fields they are filled in place, so no extra section is added.
+            return u.assessment.fields.some(isTrainerField) ? { ...block, markdown: "" } : block;
+          })(trainerForRow(row, trainers, trainerId)),
         },
       }));
     });
@@ -356,20 +393,20 @@ export function WriteWorkspace({ initialCourses }: { initialCourses: CourseInfo[
   function retry(r: Result) {
     const row = rows.find((x) => x.id === r.rowId);
     if (!row) return;
-    const { rowId, unitId: uid, name, unitCode, unitTitle, level: lv, country: ct, variant, signature, reword } = r;
+    const { rowId, unitId: uid, name, unitCode, unitTitle, level: lv, country: ct, variant, signature, trainer: tr, reword } = r;
     void runQueue([
       {
         row: { ...row, values: { ...row.values } },
-        meta: { rowId, unitId: uid, name, unitCode, unitTitle, level: lv, country: ct, variant, signature, reword },
+        meta: { rowId, unitId: uid, name, unitCode, unitTitle, level: lv, country: ct, variant, signature, trainer: tr, reword },
       },
     ]);
   }
 
   const exportItem = (r: DoneResult, withFolder: boolean): ExportItem => ({
     fileName: safeFileName(withFolder ? `${r.unitCode} - ${r.unitTitle}` : `${r.unitCode} - ${r.unitTitle} - ${r.name}`),
-    markdown: r.content,
+    markdown: withTrainer(r.content, r),
     folder: withFolder ? safeFileName(r.name) : undefined,
-    signature: r.signature,
+    signatures: signaturesOf(r),
   });
 
   function downloadStudent(rowId: string) {
@@ -409,9 +446,7 @@ export function WriteWorkspace({ initialCourses }: { initialCourses: CourseInfo[
     filledRows.length === 0
       ? "Fill in at least one student to continue"
       : incompleteRows.length > 0
-        ? `Student ${rows.indexOf(incompleteRows[0]) + 1} is missing: ${missingFor(incompleteRows[0])
-            .map((f) => f.label)
-            .join(", ")}`
+        ? `Student ${rows.indexOf(incompleteRows[0]) + 1} is missing: ${missingFor(incompleteRows[0]).join(", ")}`
         : "",
     eligible.length === 0 ? "Write answers first. Only answered questions go into the copies" : "",
   ][step + 1 < STEPS.length ? step + 1 : 0];
@@ -420,8 +455,8 @@ export function WriteWorkspace({ initialCourses }: { initialCourses: CourseInfo[
   return (
     <main className="flex-1">
       {/* Frosted sub-nav with the steps: the page scrolls underneath it. */}
-      <div className={`sticky top-11 z-30 ${glassBar}`}>
-        <div className="mx-auto flex min-h-[52px] max-w-[980px] flex-wrap items-center gap-x-6 gap-y-2 px-6 py-2">
+      <div className={`sticky top-14 z-30 md:top-0 ${glassBar}`}>
+        <div className="mx-auto flex min-h-[52px] max-w-[1440px] flex-wrap items-center gap-x-6 gap-y-2 px-6 lg:px-8 py-2">
           <h1 className="text-[21px] font-semibold leading-[1.19]">Write</h1>
           <ol className="flex flex-wrap gap-1" aria-label="Steps">
           {STEPS.map((label, i) => {
@@ -459,7 +494,7 @@ export function WriteWorkspace({ initialCourses }: { initialCourses: CourseInfo[
         </div>
       </div>
 
-      <div className="mx-auto max-w-[980px] px-6 pb-24 pt-8">
+      <div className="mx-auto max-w-[1440px] px-6 lg:px-8 pb-24 pt-8">
         <p className="text-[17px] text-ink-3">
           {course ? `${course.name} · ` : "No course selected · "}{units.length} {units.length === 1 ? "unit" : "units"}
           {filledRows.length > 0 && ` · ${filledRows.length} ${filledRows.length === 1 ? "student" : "students"}`}
@@ -549,6 +584,10 @@ export function WriteWorkspace({ initialCourses }: { initialCourses: CourseInfo[
                 progress={progress}
                 globalBrief={globalBrief}
                 setGlobalBrief={setGlobalBrief}
+                trainers={trainers}
+                globalTrainerId={trainerId}
+                setGlobalTrainerId={setTrainerId}
+                disabled={running}
                 onOpen={(rowId) => {
                   setStep(3);
                   setHighlightRow(rowId);
@@ -730,20 +769,26 @@ export function WriteWorkspace({ initialCourses }: { initialCourses: CourseInfo[
           <CopyEditor
             key={reading}
             content={readResult.content}
-            signature={readResult.signature}
+            signatures={signaturesOf(readResult)}
+            footer={readResult.trainer?.markdown || undefined}
             onDirtyChange={(d) => (editorDirty.current = d)}
             // Saved edits replace the copy, so every later download uses them.
             onSave={(content) => {
               const key = reading!;
               setResults((r) => (r[key]?.status === "done" ? { ...r, [key]: { ...r[key], content } } : r));
             }}
-            onDownload={(content) => void downloadDocx({ ...exportItem(readResult, false), markdown: content })}
+            onDownload={(content) => void downloadDocx({ ...exportItem(readResult, false), markdown: withTrainer(content, readResult) })}
           />
         </Modal>
       )}
     </main>
   );
 }
+
+/** Every signature a copy shows: the student's own and the trainer's. */
+const signaturesOf = (r: JobMeta): Signatures => ({ ...r.trainer?.signatures, ...(r.signature ? { "": r.signature } : {}) });
+/** The copy with the trainer's details at the end, as it is downloaded. */
+const withTrainer = (content: string, r: JobMeta) => (r.trainer?.markdown ? `${content}\n\n${r.trainer.markdown}` : content);
 
 function StepBody({ title, lead, children }: { title: string; lead: string; children: ReactNode }) {
   return (

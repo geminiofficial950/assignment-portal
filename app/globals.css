@@ -25,6 +25,8 @@
   --color-margin: #e0e0e0;
   --color-positive: #1d7a3a;
   --color-negative: #c4302b;
+  --color-rail: rgb(255 255 255 / 0.72); /* the white glass side bar */
+  --color-popover: rgb(255 255 255 / 0.92); /* floating panels */
 
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", var(--font-inter), system-ui, sans-serif;
   --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", var(--font-inter), system-ui, sans-serif;
@@ -41,6 +43,37 @@ body {
   font-size: 17px;
   line-height: 1.47;
   letter-spacing: -0.022em;
+}
+
+/* Glass surface: light edge and soft shadow. */
+.glass {
+  border: 1px solid rgb(255 255 255 / 0.75);
+  box-shadow:
+    0 10px 34px rgb(31 44 36 / 0.08),
+    inset 0 1px 0 rgb(255 255 255 / 0.85);
+}
+/* Real backdrop blur, only on surfaces that float over content: the side bar and the progress panel. */
+.frost {
+  -webkit-backdrop-filter: blur(20px) saturate(170%);
+  backdrop-filter: blur(20px) saturate(170%);
+}
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .fade-in {
+    animation: fade-in 160ms ease-out;
+  }
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+      transform: translateY(2px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
 }
 
 :focus-visible {

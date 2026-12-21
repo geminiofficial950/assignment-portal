@@ -141,7 +141,7 @@ export async function PATCH(request: Request, ctx: Ctx) {
       if (label && !labels.some((l) => l.toLowerCase() === label.toLowerCase())) labels.push(label);
     }
     if (labels.length === 0) return jsonError("Keep at least one field.", 400);
-    if (labels.length > 12) return jsonError("A unit can have at most 12 fields.", 400);
+    if (labels.length > 16) return jsonError("A unit can have at most 16 fields.", 400);
 
     await updateCourse(courseId, (course) => {
       const unit = findUnit(course, unitId);
@@ -153,7 +153,7 @@ export async function PATCH(request: Request, ctx: Ctx) {
         let id = same?.id ?? (label.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "field");
         while (used.has(id)) id = `${id}_2`;
         used.add(id);
-        return { id, label, hint: same?.hint };
+        return { id, label, hint: same?.hint, owner: same?.owner };
       });
     });
     return Response.json({ courses: await listCourses() });

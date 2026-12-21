@@ -1,19 +1,16 @@
 import type { ReactNode } from "react";
-import { parseMarkdown, SIGNATURE_TOKEN, type Inline } from "@/lib/markdown";
+import { parseMarkdown, splitSignatures, type Inline, type Signatures } from "@/lib/markdown";
 
-function Runs({ content, signature }: { content: Inline[]; signature?: string }) {
+function Runs({ content, signatures }: { content: Inline[]; signatures: Signatures }) {
   return content.map((c, i) => {
-    const parts = c.text.split(SIGNATURE_TOKEN).flatMap((part, j) => [
-      ...(j > 0
-        ? [
-            signature ? (
-              // eslint-disable-next-line @next/next/no-img-element -- a local data URL, not a remote image
-              <img key={`sig-${j}`} src={signature} alt="Signature" className="inline-block h-12 w-36 object-contain align-middle" />
-            ) : null,
-          ]
-        : []),
-      part,
-    ]);
+    const parts = splitSignatures(c.text).map((part, j) => {
+      if (j % 2 === 0) return part;
+      const src = signatures[part];
+      return src ? (
+        // eslint-disable-next-line @next/next/no-img-element -- a local data URL, not a remote image
+        <img key={`sig-${j}`} src={src} alt="Signature" className="inline-block h-12 w-36 object-contain align-middle" />
+      ) : null;
+    });
     return c.bold ? <strong key={i} className="font-semibold">{parts}</strong> : <span key={i}>{parts}</span>;
   });
 }
@@ -21,20 +18,20 @@ function Runs({ content, signature }: { content: Inline[]; signature?: string })
 /** An exam sheet with a red margin rule. Shows a completed copy, the original text, or a placeholder. */
 export function Paper({
   markdown,
-  signature,
+  signatures = {},
   text,
   children,
 }: {
   markdown?: string;
-  /** Signature image shown where the document has the signature placeholder. */
-  signature?: string;
+  /** Signature images shown where the document has signature placeholders. */
+  signatures?: Signatures;
   text?: string;
   children?: ReactNode;
 }) {
   return (
     <article className="mx-auto w-full max-w-[720px] rounded-[18px] border border-hairline bg-sheet px-8 py-10 text-[17px] leading-[1.47] text-ink sm:px-12">
       {markdown !== undefined ? (
-        <MarkdownBody source={markdown} signature={signature} />
+        <MarkdownBody source={markdown} signatures={signatures} />
       ) : text !== undefined ? (
         <div className="whitespace-pre-wrap text-[17px] leading-7 text-ink">{text}</div>
       ) : (
@@ -44,7 +41,7 @@ export function Paper({
   );
 }
 
-function MarkdownBody({ source, signature }: { source: string; signature?: string }) {
+function MarkdownBody({ source, signatures }: { source: string; signatures: Signatures }) {
   return parseMarkdown(source).map((block, i) => {
     if (block.type === "heading") {
       const cls =
@@ -56,14 +53,14 @@ function MarkdownBody({ source, signature }: { source: string; signature?: strin
       const Tag = (["h2", "h3", "h4"] as const)[block.level - 1];
       return (
         <Tag key={i} className={cls}>
-          <Runs content={block.content} signature={signature} />
+          <Runs content={block.content} signatures={signatures} />
         </Tag>
       );
     }
     if (block.type === "paragraph") {
       return (
         <p key={i} className="mb-3">
-          <Runs content={block.content} signature={signature} />
+          <Runs content={block.content} signatures={signatures} />
         </p>
       );
     }
@@ -72,7 +69,7 @@ function MarkdownBody({ source, signature }: { source: string; signature?: strin
       <List key={i} className={`mb-3 space-y-1 pl-6 ${block.ordered ? "list-decimal" : "list-disc"}`}>
         {block.items.map((item, j) => (
           <li key={j}>
-            <Runs content={item} signature={signature} />
+            <Runs content={item} signatures={signatures} />
           </li>
         ))}
       </List>

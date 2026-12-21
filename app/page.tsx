@@ -2,6 +2,7 @@ import { Suspense } from "react";
 import { WriteSkeleton } from "./components/skeletons";
 import { connection } from "next/server";
 import { listCourses } from "@/lib/store";
+import { listTrainers } from "@/lib/trainers";
 import { WriteWorkspace } from "./components/write/workspace";
 
 export default function Home() {
@@ -14,5 +15,6 @@ export default function Home() {
 
 async function WriteLoader() {
   await connection(); // read the saved courses on every request
-  return <WriteWorkspace initialCourses={await listCourses()} />;
+  const [courses, trainers] = await Promise.all([listCourses(), listTrainers()]);
+  return <WriteWorkspace initialCourses={courses} trainers={trainers} />;
 }
