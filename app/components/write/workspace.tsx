@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { CourseInfo } from "@/lib/course-types";
 import type { GenerateRequest, StudentField } from "@/lib/types";
 import { DEFAULT_COUNTRY, type EnglishLevel } from "@/lib/writing-style";
@@ -16,6 +16,7 @@ import { answerKey, UnitsPanel, type ReadyUnit } from "./units-panel";
 import { SavedAnswersModal } from "./saved-answers-modal";
 import { createTypewriter, liveFraction, streamAnswers, waitingFraction } from "./live-answers";
 import { CopyEditor } from "./copy-editor";
+import { isMainStudentField } from "@/lib/fields";
 import { isTrainerField, trainerBlock, trainerFieldValue, type TrainerInfo } from "@/lib/trainer-types";
 
 const CONCURRENCY = 3;
@@ -29,7 +30,11 @@ const STEPS = ["Course", "Students", "Answers", "Write"] as const;
 
 /** Same detail in different units ("Student Name", "student name") becomes one column. */
 const fieldKey = (label: string) =>
-  label.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "field";
+  label
+    .toLowerCase()
+    .replace(/[’']s\b/g, "") // "Student's name" and "Student Name" are the same detail
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_|_$/g, "") || "field";
 
 function mergeFields(units: ReadyUnit[]): StudentField[] {
   const merged = new Map<string, StudentField>();
@@ -57,7 +62,18 @@ const isReady = (u: CourseInfo["units"][number]): u is ReadyUnit => Boolean(u.as
 
 /** The Write page: four steps, one at a time. */
 export function WriteWorkspace({ initialCourses, trainers }: { initialCourses: CourseInfo[]; trainers: TrainerInfo[] }) {
-  const courses = initialCourses;
+  // The page may come from the browser's cache, so details added or removed in Courses since then
+  // would be missing: read the courses again when the page opens.
+  const [courses, setCourses] = useState(initialCourses);
+  useEffect(() => {
+    let alive = true;
+    api<{ courses: CourseInfo[] }>("/api/courses")
+      .then((res) => alive && setCourses(res.courses))
+      .catch(() => undefined); // keep what the page came with
+    return () => {
+      alive = false;
+    };
+  }, []);
   const [step, setStep] = useState(0);
   // Nothing is chosen until the user picks a course.
   const [courseId, setCourseId] = useState("");
@@ -76,14 +92,14 @@ export function WriteWorkspace({ initialCourses, trainers }: { initialCourses: C
   // The trainer for all students; a student can have their own (see TRAINER_KEY), like the brief.
   const [trainerId, setTrainerId] = useState("");
   const allFields = mergeFields(units);
-  // Student and supervisor details are columns. Blanks inside tasks are part of the work, and a supervisor
-  // signs their own part, so neither is a column (both stay blank in the copies).
-  const fields = allFields.filter(
-    (f) => !isTrainerField(f) && f.owner !== "task" && !(isOptionalField(f) && isSignatureField(f)),
-  );
+  // The student's own details are the table's columns, each one required. Supervisor details and blanks
+  // inside tasks are optional and filled in from a student's "More" popup. Signatures there stay blank:
+  // a supervisor signs their own part.
+  const fields = allFields.filter((f) => !isTrainerField(f) && isMainStudentField(f));
+  const moreFields = allFields.filter((f) => !isTrainerField(f) && !isMainStudentField(f) && !isSignatureField(f));
   const trainerFields = allFields.filter(isTrainerField);
 
-  const [rows, setRows] = useState<Row[]>(() => Array.from({ length: 5 }, newRow));
+  const [rows, setRows] = useState<Row[]>(() => [newRow()]);
   // The brief for all students carries the default English level and country.
   const [globalBrief, setGlobalBrief] = useState<GlobalBrief>({ text: "", level: 3, country: DEFAULT_COUNTRY });
   /** A student's own level and country, or the ones from the brief for all students. */
@@ -317,7 +333,8 @@ export function WriteWorkspace({ initialCourses, trainers }: { initialCourses: C
           // The AI only sees a placeholder; the signature image is added in the preview and Word file.
           // The trainer's details come from their profile, never from the table.
           if (isTrainerField(f)) return [f.id, rowTrainer ? trainerFieldValue(f, rowTrainer, today) : ""];
-          if (isSignatureField(f)) return [f.id, value ? SIGNATURE_TOKEN : ""];
+          // Only the student's own signature becomes their signature image; others stay blank.
+          if (isSignatureField(f)) return [f.id, value && isMainStudentField(f) ? SIGNATURE_TOKEN : ""];
           return [f.id, isDateField(f) ? formatDate(value) : value];
         }),
       ),
@@ -583,6 +600,7 @@ export function WriteWorkspace({ initialCourses, trainers }: { initialCourses: C
             >
               <StudentsTable
                 fields={fields}
+                moreFields={moreFields}
                 rows={rows}
                 setRows={setRows}
                 progress={progress}

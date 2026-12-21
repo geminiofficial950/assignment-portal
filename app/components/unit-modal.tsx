@@ -4,6 +4,7 @@ import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { CourseInfo, UnitInfo } from "@/lib/course-types";
 import { AlertIcon, FileIcon, InfoIcon, SpinnerIcon, UploadIcon, XIcon } from "./icons";
 import { isTrainerField } from "@/lib/trainer-types";
+import { isMainStudentField } from "@/lib/fields";
 import type { FieldOwner, StudentField } from "@/lib/types";
 import { ProgressBar, type UploadProgress } from "./upload-progress";
 import { api, btnIcon, btnPrimary, btnSecondary, inputBase } from "./ui";
@@ -249,7 +250,11 @@ const GROUPS: { owner: FieldOwner; title: string; note: string }[] = [
   { owner: "task", title: "Inside tasks", note: "Blanks in the tasks’ own forms (case notes, reports), completed as part of the work." },
 ];
 
-const ownerOf = (f: StudentField): FieldOwner => f.owner ?? (isTrainerField(f) ? "trainer" : "student");
+const ownerOf = (f: StudentField): FieldOwner => {
+  const owner = f.owner ?? (isTrainerField(f) ? "trainer" : "student");
+  // Same rule as the Write page: only real student details are student columns.
+  return owner === "student" && !isMainStudentField(f) ? "task" : owner;
+};
 
 /** Every detail a unit asks for, by who fills it in: found by the scan, and the user can add or remove their own. */
 function FieldsEditor({

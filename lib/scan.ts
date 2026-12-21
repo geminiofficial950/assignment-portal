@@ -6,6 +6,7 @@ import { chat, OpenRouterError, parseJsonObject } from "./openrouter";
 import { detectKind, extractDocumentText, MAX_DOCUMENT_CHARS, MAX_UPLOAD_BYTES } from "./extract";
 import { LIMITS, type FieldOwner, type FieldSource, type Question, type StudentField } from "./types";
 import { MAX_UPLOAD_MB } from "./course-types";
+import { looksLikeStudentDetail } from "./fields";
 
 const MAX_FIELDS = LIMITS.fields;
 const MAX_SECOND_PASS = 60;
@@ -299,9 +300,9 @@ function buildFields(raw: RawField[], lines: string[]): StudentField[] {
     const n = locate(f.label, f.line, lines);
     if (f.owner === "student" && !isAboutStudent(f.label, n, lines)) f.owner = "task";
     // A plain "Date" or "Signature" belongs to whoever's section it is in: "Supervisor Date", not the student's.
-    const sameLabel = byLabel.get(f.label.toLowerCase());
+    const sameLabel = byLabel.get(labelKey(f.label));
     if (sameLabel && sameLabel.owner !== f.owner) f.label = ownedLabel(f);
-    const key = f.label.toLowerCase();
+    const key = labelKey(f.label);
     const existing = byLabel.get(key);
     if (existing) {
       if (n && existing.source && existing.source.line !== n) {
@@ -333,6 +334,9 @@ function buildFields(raw: RawField[], lines: string[]): StudentField[] {
   return fields.slice(0, MAX_FIELDS);
 }
 
+/** "Student's name" and "Student Name" are the same detail. */
+const labelKey = (label: string) => label.toLowerCase().replace(/[’']s\b/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+
 const STUDENT_WORDS = /\b(student|learner|candidate|course|unit code|class|cohort|batch|enrol\w*|declaration)\b|student[’']s/i;
 
 /**
@@ -341,6 +345,8 @@ const STUDENT_WORDS = /\b(student|learner|candidate|course|unit code|class|cohor
  * student (a student details table or declaration). The rest are blanks inside tasks.
  */
 function isAboutStudent(label: string, line: number, lines: string[]): boolean {
+  // Someone else's detail ("Client's name"), or not a detail at all ("Student Declaration").
+  if (!looksLikeStudentDetail(label)) return false;
   if (STUDENT_WORDS.test(label)) return true;
   if (!line) return false;
   const around = lines.slice(Math.max(0, line - 6), line + 1).join(" ");
