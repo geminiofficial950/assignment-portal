@@ -35,7 +35,16 @@ export async function extractDocumentText(file: File, kind: SupportedKind): Prom
 function normalize(text: string): string {
   return text
     .replace(/\r\n?/g, "\n")
-    .replace(/[ \t]+\n/g, "\n")
+    .split("\n")
+    .map(trimEndSpaces) // not /[ \t]+\n/g: that regex is quadratic on long runs of spaces and can hang
+    .join("\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
+}
+
+/** Removes trailing spaces and tabs from one line, in linear time. */
+function trimEndSpaces(line: string): string {
+  let end = line.length;
+  while (end > 0 && (line[end - 1] === " " || line[end - 1] === "\t")) end--;
+  return line.slice(0, end);
 }
