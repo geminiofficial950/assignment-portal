@@ -5,6 +5,7 @@
 import type { CSSProperties, ReactNode } from "react";
 import { CheckIcon, ChevronIcon } from "./icons";
 import { friendlyStatus, OFFLINE_MESSAGE } from "./errors";
+import { startTask } from "@/lib/progress";
 
 const press = "transition-[background-color,color,border-color,transform] duration-150 active:scale-95";
 
@@ -145,16 +146,26 @@ export function Segmented<T extends string>({
   );
 }
 
-/** Calls an API route and returns its JSON, throwing the route's error message on failure. */
-export async function api<T>(url: string, init?: RequestInit): Promise<T> {
+/**
+ * Calls an API route and returns its JSON, throwing the route's error message on failure.
+ * With `progress`, the call is shown in the floating progress panel under that label.
+ */
+export async function api<T>(url: string, init?: RequestInit, progress?: string): Promise<T> {
+  const task = progress ? startTask(progress, "Working") : null;
+  task?.wait();
   let res: Response;
   try {
     res = await fetch(url, init);
   } catch {
+    task?.fail();
     throw new Error(OFFLINE_MESSAGE);
   }
   const data = await res.json().catch(() => null);
   // The server's own message is already short and plain; otherwise explain the status.
-  if (!res.ok) throw new Error(data?.error ?? friendlyStatus(res.status));
+  if (!res.ok) {
+    task?.fail();
+    throw new Error(data?.error ?? friendlyStatus(res.status));
+  }
+  task?.done();
   return data as T;
 }

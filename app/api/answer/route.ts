@@ -1,4 +1,4 @@
-import { chat, chatStream, OpenRouterError, parseJsonObject } from "@/lib/openrouter";
+import { chat, chatStream, OpenRouterError, parseJsonObject, readAnswers } from "@/lib/openrouter";
 import { handleError } from "@/lib/api";
 import { getAssessment } from "@/lib/store";
 import { LIMITS } from "@/lib/types";
@@ -98,12 +98,8 @@ ${documentText}
     parse: (text: string) => {
       const parsed = parseJsonObject(text);
       const out: Record<string, string> = {};
-      for (const a of Array.isArray(parsed.answers) ? parsed.answers : []) {
-        if (!a || typeof a !== "object") continue;
-        const { id, answer } = a as Record<string, unknown>;
-        if (typeof id === "string" && ids.has(id) && typeof answer === "string" && answer.trim()) {
-          out[id] = answer.trim().slice(0, LIMITS.answerChars);
-        }
+      for (const [id, answer] of readAnswers(parsed, "id")) {
+        if (ids.has(id)) out[id] = answer.slice(0, LIMITS.answerChars);
       }
       if (Object.keys(out).length === 0) throw new Error("no usable answers");
       return out;

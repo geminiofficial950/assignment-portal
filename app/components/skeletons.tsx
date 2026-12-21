@@ -18,7 +18,7 @@ function Shell({ label, children }: { label: string; children: ReactNode }) {
       <span className="sr-only" role="status">
         {label}
       </span>
-      <div className="mx-auto max-w-[980px] px-6 pb-24 pt-12">{children}</div>
+      <div className="mx-auto max-w-[1440px] px-6 lg:px-8 pb-24 pt-12">{children}</div>
     </main>
   );
 }
@@ -60,9 +60,9 @@ export function WriteSkeleton() {
   );
 }
 
-export function CoursesSkeleton() {
+export function CoursesSkeleton({ label = "Loading courses" }: { label?: string }) {
   return (
-    <Shell label="Loading courses">
+    <Shell label={label}>
       <div className="flex items-center">
         <Bone className="h-11 w-[200px] rounded-[12px]" />
         <Bone className="ml-auto h-11 w-[150px]" />

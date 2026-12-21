@@ -2,6 +2,8 @@ export type StudentField = {
   id: string;
   label: string;
   hint?: string;
+  /** Who fills it in: the student, or the trainer (taken from the trainer's profile). Older scans have none. */
+  owner?: "student" | "trainer";
 };
 
 /** A question or task in the assessment that each student has to answer. */

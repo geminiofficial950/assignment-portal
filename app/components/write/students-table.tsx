@@ -1,6 +1,8 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
+import type { TrainerInfo } from "@/lib/trainer-types";
 import type { StudentField } from "@/lib/types";
 import { ENGLISH_LEVELS, type EnglishLevel } from "@/lib/writing-style";
 import { AlertIcon, CheckIcon, ClipboardIcon, PenIcon, PlusIcon, SpinnerIcon, XIcon } from "../icons";
@@ -19,6 +21,16 @@ export const BRIEF_KEY = "__brief";
 /** Keys in a row's values for that student's own English level and country (empty = same as all students). */
 export const LEVEL_KEY = "__level";
 export const COUNTRY_KEY = "__country";
+/** Key in a row's values for that student's own trainer: empty = the trainer for all students, NO_TRAINER = none. */
+export const TRAINER_KEY = "__trainer";
+export const NO_TRAINER = "none";
+
+/** The trainer whose details go at the end of this student's copies, if any. */
+export function trainerForRow(row: Row, trainers: TrainerInfo[], globalTrainerId: string): TrainerInfo | undefined {
+  const own = row.values[TRAINER_KEY] ?? "";
+  if (own === NO_TRAINER) return undefined;
+  return trainers.find((t) => t.id === (own || globalTrainerId));
+}
 
 /** The brief for all students, with the default English level and country. */
 export type GlobalBrief = { text: string; level: EnglishLevel; country: string };
@@ -30,6 +42,13 @@ export const newRow = (): Row => ({ id: `row-${++idCounter}`, values: {} });
 
 /** A column is signed (drawn or uploaded image) instead of typed when its label is about a signature. */
 export const isSignatureField = (f: StudentField) => /signature|\bsign(ed)?\b/i.test(f.label);
+
+/**
+ * The column heading. A plain "Signature" here is always the student's own (trainer fields come from
+ * the trainer's profile and never appear as columns), so it says so.
+ */
+const columnLabel = (f: StudentField) =>
+  isSignatureField(f) && !/student|learner|candidate/i.test(f.label) ? `Student ${f.label.charAt(0).toLowerCase()}${f.label.slice(1)}` : f.label;
 
 /** A column gets a calendar picker when its label is about a date. */
 export const isDateField = (f: StudentField) => /\bdate\b|\bdob\b/i.test(f.label);
@@ -70,6 +89,10 @@ export function StudentsTable({
   onOpen,
   globalBrief,
   setGlobalBrief,
+  trainers,
+  globalTrainerId,
+  setGlobalTrainerId,
+  disabled,
 }: {
   fields: StudentField[];
   rows: Row[];
@@ -78,7 +101,13 @@ export function StudentsTable({
   onOpen: (rowId: string) => void;
   globalBrief: GlobalBrief;
   setGlobalBrief: (v: GlobalBrief) => void;
+  trainers: TrainerInfo[];
+  globalTrainerId: string;
+  setGlobalTrainerId: (id: string) => void;
+  disabled?: boolean;
 }) {
+  const globalTrainer = trainers.find((t) => t.id === globalTrainerId);
+  const showTrainers = trainers.length > 0;
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState("");
   const [globalOpen, setGlobalOpen] = useState(false);
@@ -126,6 +155,32 @@ export function StudentsTable({
           {`Level ${globalBrief.level} · ${ENGLISH_LEVELS[globalBrief.level].label} · ${globalBrief.country}`}
           {globalBrief.text ? ` · ${globalBrief.text}` : " · No brief text yet"}
         </span>
+        <div className="flex items-center gap-2">
+          <label htmlFor="trainer-all" className="text-[14px] font-semibold text-ink-2">
+            Trainer for all students
+          </label>
+          {showTrainers ? (
+            <select
+              id="trainer-all"
+              value={globalTrainerId}
+              disabled={disabled}
+              onChange={(e) => setGlobalTrainerId(e.target.value)}
+              className="h-9 max-w-[260px] rounded-full border border-line-strong bg-card pl-4 pr-8 text-[14px] text-ink focus:border-accent-hover focus:outline-none"
+            >
+              <option value="">No trainer</option>
+              {trainers.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span className="text-[14px] text-ink-3">None yet</span>
+          )}
+          <Link href="/trainers" className={btnGhost}>
+            {showTrainers ? "Manage" : "Add a trainer"}
+          </Link>
+        </div>
       </div>
 
       <div className="overflow-x-auto rounded-[18px] border border-line bg-white/60">
@@ -135,9 +190,10 @@ export function StudentsTable({
               <th className="w-8 py-3 pl-4 text-[12px] font-normal text-ink-3">#</th>
               {fields.map((f) => (
                 <th key={f.id} className="min-w-[150px] px-2 py-3 text-[12px] font-semibold text-ink-2">
-                  {f.label}
+                  {columnLabel(f)}
                 </th>
               ))}
+              {showTrainers && <th className="min-w-[180px] px-2 py-3 text-[12px] font-semibold text-ink-2">Trainer</th>}
               <th className="w-[120px] px-2 py-3 text-[12px] font-semibold text-ink-2">Brief</th>
               <th className="w-[72px] py-3 pr-3">
                 <span className="sr-only">Status</span>
@@ -200,6 +256,26 @@ export function StudentsTable({
                       )}
                     </td>
                   ))}
+                  {showTrainers && (
+                    <td className="px-1 py-1.5">
+                      <select
+                        aria-label={`Trainer, student ${i + 1}`}
+                        value={row.values[TRAINER_KEY] ?? ""}
+                        disabled={disabled}
+                        title={globalTrainer && !row.values[TRAINER_KEY] ? `Same as all: ${globalTrainer.name}` : undefined}
+                        onChange={(e) => setValue(row.id, TRAINER_KEY, e.target.value)}
+                        className={`${cellInput} ${row.values[TRAINER_KEY] ? "" : "text-ink-3"}`}
+                      >
+                        <option value="">Same as all</option>
+                        <option value={NO_TRAINER}>No trainer</option>
+                        {trainers.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.name}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                  )}
                   <td className="px-1 py-1.5">
                     <button
                       type="button"
@@ -249,7 +325,7 @@ export function StudentsTable({
             })}
             {rows.length === 0 && (
               <tr>
-                <td colSpan={fields.length + 3} className="px-4 py-6 text-center text-[14px] text-ink-3">
+                <td colSpan={fields.length + 3 + (showTrainers ? 1 : 0)} className="px-4 py-6 text-center text-[14px] text-ink-3">
                   No students yet
                 </td>
               </tr>

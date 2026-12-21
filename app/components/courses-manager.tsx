@@ -26,7 +26,7 @@ export function CoursesManager({ initialCourses }: { initialCourses: CourseInfo[
     if (!confirm(`Delete ${course.name} and all its units and uploaded assessments?`)) return;
     setError(null);
     try {
-      const res = await api<CoursesResponse>(`/api/courses/${course.id}`, { method: "DELETE" });
+      const res = await api<CoursesResponse>(`/api/courses/${course.id}`, { method: "DELETE" }, `Deleting ${course.name}`);
       setCourses(res.courses);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not delete the course.");
@@ -55,8 +55,8 @@ export function CoursesManager({ initialCourses }: { initialCourses: CourseInfo[
   return (
     <main className="flex-1">
       {/* Frosted sub-nav: the page scrolls underneath it. */}
-      <div className={`sticky top-11 z-30 ${glassBar}`}>
-        <div className="mx-auto flex h-[52px] max-w-[980px] items-center gap-3 px-6">
+      <div className={`sticky top-14 z-30 md:top-0 ${glassBar}`}>
+        <div className="mx-auto flex h-[52px] max-w-[1440px] items-center gap-3 px-6 lg:px-8">
           <h1 className="text-[21px] font-semibold leading-[1.19]">Courses</h1>
           <span className="text-[14px] text-ink-3">
             {courses.length} {courses.length === 1 ? "course" : "courses"}
@@ -72,7 +72,7 @@ export function CoursesManager({ initialCourses }: { initialCourses: CourseInfo[
         </div>
       </div>
 
-      <div className="mx-auto w-full max-w-[980px] px-6 pb-24 pt-8">
+      <div className="mx-auto w-full max-w-[1440px] px-6 lg:px-8 pb-24 pt-8">
         {error && (
           <p role="alert" className="mb-6 flex items-start gap-2 text-[14px] text-negative">
             <AlertIcon className="mt-0.5 shrink-0" />
@@ -160,7 +160,7 @@ function NewCourseForm({ onCreated }: { onCreated: (res: CoursesResponse) => voi
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ code, name }),
-        }),
+        }, "Creating course"),
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not create the course.");
@@ -334,7 +334,7 @@ function CourseUnitsModal({
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ units }),
-              }).then((res) => onChange(res.courses))
+              }, "Adding units").then((res) => onChange(res.courses))
             }
           />
         </div>

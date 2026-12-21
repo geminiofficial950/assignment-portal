@@ -4,6 +4,20 @@
 /** Placeholder written where a student's signature goes; swapped for the image in the preview and Word file. */
 export const SIGNATURE_TOKEN = "[[signature]]";
 
+/** Placeholder for any other signature, such as the trainer's: "[[signature:trainer_signature]]". */
+export const signatureToken = (key: string) => `[[signature:${key}]]`;
+
+/** Signature images (PNG data URLs) by placeholder key; "" is the student's own signature. */
+export type Signatures = Record<string, string>;
+
+/**
+ * Splits text at signature placeholders. Even items are text; odd items are the key of the
+ * signature that goes there ("" for the student's).
+ */
+export function splitSignatures(text: string): string[] {
+  return text.split(/\[\[signature(?::([\w-]+))?\]\]/).map((part) => part ?? "");
+}
+
 export type Inline = { text: string; bold: boolean };
 
 export type Block =

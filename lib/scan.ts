@@ -4,11 +4,15 @@ import { detectKind, extractDocumentText, MAX_DOCUMENT_CHARS, MAX_UPLOAD_BYTES }
 import { LIMITS, type Question, type StudentField } from "./types";
 import { MAX_UPLOAD_MB } from "./course-types";
 
-const MAX_FIELDS = 12;
+const MAX_FIELDS = 16;
 
 const SYSTEM_PROMPT = `You read assessment documents (assignments, workbooks, worksheets, exam papers, lab reports).
 
-1. "fields": the personal details each student must fill in on the document, such as student name, student ID or roll number, class, section, course code, batch, start or submission date, or instructor name. If there are none, return student name and student ID.
+1. "fields": the details that must be filled in on the document, such as student name, student ID or roll number, class, course code, start or submission date, signatures, and the trainer's or assessor's name, email and signature.
+   - "owner": "student" when the student fills it in, "trainer" when the trainer or assessor does (for example in a trainer or assessor declaration, or "Assessor signature"). Decide from the section the field sits in, not only from its label.
+   - "label": as shown in the document, but make it say whose it is when the document does not: a "Signature" in the trainer's section becomes "Trainer Signature", one in the student declaration becomes "Student Signature". Same for names and dates.
+   Include EVERY blank to fill in, wherever it is: the details at the top AND every line in declaration, sign-off or "office use" sections (each name, ID, signature and date line), for the student and for the trainer or assessor. A declaration with "Signature: ____ Date: ____" gives two fields.
+   If there are no student fields, include student name and student ID.
 
 2. "questions": EVERY question, sub-question or task the student must answer in writing, in document order. Include each lettered or bulleted sub-question as its own item (for example 1a, 1b, 3b). Include tasks such as "list", "describe", "identify", "explain", table rows to complete, and multiple choice items.
    - "number": the numbering used in the document, made specific, e.g. "1a", "3b", "8 Culture", "13 Standard 2".
@@ -19,7 +23,7 @@ Reply with one JSON object only, no prose:
 {
   "title": "short title of the assessment",
   "summary": "one sentence describing what the assessment asks for",
-  "fields": [ { "id": "snake_case_id", "label": "Label as shown in the document", "hint": "short example value" } ],
+  "fields": [ { "id": "snake_case_id", "label": "Label as shown in the document", "hint": "short example value", "owner": "student" } ],
   "questions": [ { "number": "1a", "text": "In your own words explain the concept of diversity." } ]
 }`;
 
@@ -116,14 +120,16 @@ function normalizeFields(raw: unknown): StudentField[] {
     let id = slug(cleanString(rec.id, 40) || label);
     while (seen.has(id)) id = `${id}_2`;
     seen.add(id);
-    fields.push({ id, label, hint: cleanString(rec.hint, 60) || undefined });
+    const owner = rec.owner === "trainer" ? "trainer" : "student";
+    fields.push({ id, label, hint: cleanString(rec.hint, 60) || undefined, owner });
     if (fields.length === MAX_FIELDS) break;
   }
-  if (fields.length === 0) {
+  if (!fields.some((f) => f.owner === "student")) {
     return [
-      { id: "student_name", label: "Student name", hint: "Aisha Khan" },
-      { id: "student_id", label: "Student ID", hint: "S10234" },
-    ];
+      ...fields,
+      { id: "student_name", label: "Student name", hint: "Aisha Khan", owner: "student" as const },
+      { id: "student_id", label: "Student ID", hint: "S10234", owner: "student" as const },
+    ].slice(0, MAX_FIELDS);
   }
   return fields;
 }

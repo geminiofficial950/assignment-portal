@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
 import { Inter } from "next/font/google";
 import "./globals.css";
-import { AppHeader } from "./components/app-header";
+import { Sidebar } from "./components/sidebar";
+import { ProgressPanel } from "./components/progress-panel";
 
 // Apple devices use the system font (SF Pro); everyone else gets Inter, the closest open match.
 const inter = Inter({ variable: "--font-inter", subsets: ["latin"] });
@@ -15,9 +16,10 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="en" className={`${inter.variable} h-full antialiased`}>
-      <body className="flex min-h-full flex-col">
-        <AppHeader />
-        <div className="flex flex-1 flex-col">{children}</div>
+      <body className="min-h-full md:flex">
+        <Sidebar />
+        <div className="flex min-w-0 flex-1 flex-col">{children}</div>
+        <ProgressPanel />
       </body>
     </html>
   );

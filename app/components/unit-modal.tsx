@@ -203,7 +203,7 @@ function DetailsForm({
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ code, title }),
-      });
+      }, "Saving unit");
       onSaved(res.courses);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save.");
@@ -263,7 +263,7 @@ function FieldsEditor({
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ fields: labels }),
-      });
+      }, "Saving student details");
       onSaved(res.courses);
       return true;
     } catch (err) {

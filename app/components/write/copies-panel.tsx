@@ -1,6 +1,7 @@
 "use client";
 
 import type { EnglishLevel } from "@/lib/writing-style";
+import type { TrainerBlock } from "@/lib/trainer-types";
 import { AlertIcon, CheckIcon, DownloadIcon, RetryIcon, SpinnerIcon } from "../icons";
 import { btnIcon, btnSecondary } from "../ui";
 
@@ -15,6 +16,8 @@ export type JobMeta = {
   variant: number;
   /** The student's signature image (PNG data URL), if they signed. */
   signature?: string;
+  /** The trainer's details added to the end of the copy, if any. */
+  trainer?: TrainerBlock;
   /** Whether the AI rewords the answers for this student (only when there are several students). */
   reword?: boolean;
 };
