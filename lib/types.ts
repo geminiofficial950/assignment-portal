@@ -1,9 +1,29 @@
+/**
+ * Who fills in a detail:
+ *  student    the student (a column in the student table)
+ *  trainer    the trainer or assessor (taken from the trainer's profile)
+ *  supervisor the student's workplace supervisor (an optional column in the student table)
+ *  task       a blank inside a task's form, e.g. an incident report; completed as part of the answers
+ * Older scans have no owner.
+ */
+export type FieldOwner = "student" | "trainer" | "supervisor" | "task";
+
+/** Where the scan found a detail: its line in the document text, with the lines around it. */
+export type FieldSource = {
+  line: number;
+  lines: { n: number; text: string }[];
+  /** Other lines with the same label (e.g. a second declaration). */
+  also?: number[];
+};
+
 export type StudentField = {
   id: string;
   label: string;
   hint?: string;
-  /** Who fills it in: the student, or the trainer (taken from the trainer's profile). Older scans have none. */
-  owner?: "student" | "trainer";
+  owner?: FieldOwner;
+  /** The part of the document it is in, e.g. "AT3 Incident Report". */
+  section?: string;
+  source?: FieldSource;
 };
 
 /** A question or task in the assessment that each student has to answer. */
@@ -18,6 +38,8 @@ export type Question = {
 export type QuestionWithAnswer = { number: string; text: string; answer: string };
 
 export const LIMITS = {
+  /** Details (fields) one assessment can ask for. */
+  fields: 80,
   questions: 150,
   questionChars: 2000,
   answerChars: 5000,

@@ -1,8 +1,10 @@
 "use client";
 
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { CourseInfo, UnitInfo } from "@/lib/course-types";
-import { AlertIcon, FileIcon, SpinnerIcon, UploadIcon, XIcon } from "./icons";
+import { AlertIcon, FileIcon, InfoIcon, SpinnerIcon, UploadIcon, XIcon } from "./icons";
+import { isTrainerField } from "@/lib/trainer-types";
+import type { FieldOwner, StudentField } from "@/lib/types";
 import { ProgressBar, type UploadProgress } from "./upload-progress";
 import { api, btnIcon, btnPrimary, btnSecondary, inputBase } from "./ui";
 
@@ -240,7 +242,16 @@ function DetailsForm({
   );
 }
 
-/** The student details a unit asks for: found by the scan, and the user can add or remove their own. */
+const GROUPS: { owner: FieldOwner; title: string; note: string }[] = [
+  { owner: "student", title: "Student", note: "Columns of the student table. Each student needs every one." },
+  { owner: "supervisor", title: "Workplace supervisor", note: "Optional columns of the student table." },
+  { owner: "trainer", title: "Trainer or assessor", note: "Filled in from the trainer’s profile." },
+  { owner: "task", title: "Inside tasks", note: "Blanks in the tasks’ own forms (case notes, reports), completed as part of the work." },
+];
+
+const ownerOf = (f: StudentField): FieldOwner => f.owner ?? (isTrainerField(f) ? "trainer" : "student");
+
+/** Every detail a unit asks for, by who fills it in: found by the scan, and the user can add or remove their own. */
 function FieldsEditor({
   course,
   unit,
@@ -252,6 +263,7 @@ function FieldsEditor({
 }) {
   const fields = unit.assessment?.fields ?? [];
   const [label, setLabel] = useState("");
+  const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -274,55 +286,177 @@ function FieldsEditor({
     }
   }
 
+  const q = query.trim().toLowerCase();
+  const matches = (f: StudentField) =>
+    !q ||
+    [f.label, f.section ?? "", ...(f.source?.lines.map((l) => l.text) ?? [])].some((t) => t.toLowerCase().includes(q));
+  const shown = fields.filter(matches);
+
   return (
     <section aria-labelledby="unit-fields">
-      <h3 id="unit-fields" className="mb-1 text-[14px] font-semibold">
-        Student details it asks for
-      </h3>
-      <p className="mb-3 text-[12px] text-ink-3">These become the columns of the student table. Add your own or remove any.</p>
-      <div className="flex flex-wrap items-center gap-2">
-        {fields.map((f) => (
-          <span key={f.id} className="inline-flex h-8 items-center gap-1 rounded-full border border-line bg-pearl pl-3 pr-1 text-[14px]">
-            {f.label}
-            <button
-              type="button"
-              aria-label={`Remove ${f.label}`}
-              disabled={busy || fields.length <= 1}
-              onClick={() => void save(fields.filter((x) => x.id !== f.id).map((x) => x.label))}
-              className="inline-flex size-6 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-raised hover:text-ink disabled:opacity-40"
-            >
-              <XIcon width={12} height={12} />
-            </button>
-          </span>
-        ))}
-        <form
-          className="inline-flex h-8 items-center gap-1 rounded-full border border-dashed border-line-strong bg-card pl-3 pr-1"
-          onSubmit={async (e) => {
-            e.preventDefault();
-            const text = label.trim();
-            if (!text) return;
-            if (await save([...fields.map((x) => x.label), text])) setLabel("");
-          }}
-        >
-          <input
-            aria-label="New field"
-            placeholder="Add a field"
-            value={label}
-            maxLength={60}
-            onChange={(e) => setLabel(e.target.value)}
-            className="w-32 bg-transparent text-[14px] placeholder:text-ink-3 focus:outline-none"
-          />
-          <button
-            type="submit"
-            aria-label="Add field"
-            disabled={busy || !label.trim()}
-            className="inline-flex h-6 items-center rounded-full bg-accent px-2.5 text-[12px] text-white transition-colors hover:bg-accent-hover disabled:opacity-40"
-          >
-            {busy ? <SpinnerIcon width={12} height={12} /> : "Add"}
-          </button>
-        </form>
+      <div className="mb-1 flex flex-wrap items-baseline gap-2">
+        <h3 id="unit-fields" className="text-[14px] font-semibold">
+          Details to fill in
+        </h3>
+        <span className="text-[12px] tabular-nums text-ink-3">{fields.length}</span>
       </div>
+      <p className="mb-3 text-[12px] text-ink-3">
+        Every blank found in the document. Hover <InfoIcon width={12} height={12} className="inline align-[-1px]" /> to see the
+        line it was taken from. Add your own or remove any.
+      </p>
+
+      <input
+        type="search"
+        aria-label="Search details"
+        placeholder="Search details, e.g. supervisor"
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        className={`${inputBase} mb-3 h-9 text-[14px]`}
+      />
+
+      {q && shown.length === 0 && <p className="mb-3 text-[14px] text-ink-3">No detail matches “{query.trim()}”.</p>}
+
+      <div className="space-y-4">
+        {GROUPS.map((g) => {
+          const items = shown.filter((f) => ownerOf(f) === g.owner);
+          if (items.length === 0) return null;
+          return (
+            <div key={g.owner}>
+              <div className="mb-1.5 flex flex-wrap items-baseline gap-x-2">
+                <h4 className="text-[12px] font-semibold text-ink-2">
+                  {g.title} <span className="font-normal tabular-nums text-ink-3">{items.length}</span>
+                </h4>
+                <span className="text-[12px] text-ink-3">{g.note}</span>
+              </div>
+              <ul className="flex flex-wrap items-center gap-2">
+                {items.map((f) => (
+                  <li key={f.id} className="inline-flex h-8 items-center gap-0.5 rounded-full border border-line bg-pearl pl-3 pr-1 text-[14px]">
+                    {f.label}
+                    <SourceInfo field={f} />
+                    <button
+                      type="button"
+                      aria-label={`Remove ${f.label}`}
+                      disabled={busy || fields.length <= 1}
+                      onClick={() => void save(fields.filter((x) => x.id !== f.id).map((x) => x.label))}
+                      className="inline-flex size-6 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-raised hover:text-ink disabled:opacity-40"
+                    >
+                      <XIcon width={12} height={12} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          );
+        })}
+      </div>
+
+      <form
+        className="mt-4 inline-flex h-8 items-center gap-1 rounded-full border border-dashed border-line-strong bg-card pl-3 pr-1"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          const text = label.trim();
+          if (!text) return;
+          if (await save([...fields.map((x) => x.label), text])) setLabel("");
+        }}
+      >
+        <input
+          aria-label="New field"
+          placeholder="Add a field"
+          value={label}
+          maxLength={60}
+          onChange={(e) => setLabel(e.target.value)}
+          className="w-32 bg-transparent text-[14px] placeholder:text-ink-3 focus:outline-none"
+        />
+        <button
+          type="submit"
+          aria-label="Add field"
+          disabled={busy || !label.trim()}
+          className="inline-flex h-6 items-center rounded-full bg-accent px-2.5 text-[12px] text-white transition-colors hover:bg-accent-hover disabled:opacity-40"
+        >
+          {busy ? <SpinnerIcon width={12} height={12} /> : "Add"}
+        </button>
+      </form>
       {error && <p className="mt-2 text-[14px] text-negative">{error}</p>}
     </section>
+  );
+}
+
+/**
+ * The ⓘ next to a detail: on hover, focus or tap it shows the document line the detail was taken from,
+ * with the lines around it, so it can be found in the original. Drawn as a popover, in the top layer,
+ * so the popup's scrolling area does not cut it off.
+ */
+function SourceInfo({ field }: { field: StudentField }) {
+  const id = useId();
+  const button = useRef<HTMLButtonElement>(null);
+  const tip = useRef<HTMLDivElement>(null);
+  const src = field.source;
+
+  const show = () => {
+    const b = button.current;
+    const t = tip.current;
+    if (!b || !t || typeof t.showPopover !== "function") return;
+    if (!t.matches(":popover-open")) t.showPopover();
+    const r = b.getBoundingClientRect();
+    const w = t.offsetWidth;
+    const h = t.offsetHeight;
+    const left = Math.min(Math.max(8, r.left + r.width / 2 - w / 2), window.innerWidth - w - 8);
+    const below = r.bottom + 8 + h <= window.innerHeight;
+    t.style.left = `${left}px`;
+    t.style.top = `${below ? r.bottom + 8 : Math.max(8, r.top - 8 - h)}px`;
+  };
+  const hide = () => {
+    const t = tip.current;
+    if (t?.matches(":popover-open")) t.hidePopover();
+  };
+
+  return (
+    <>
+      <button
+        ref={button}
+        type="button"
+        aria-label={`Where ${field.label} was found`}
+        aria-describedby={id}
+        onMouseEnter={show}
+        onMouseLeave={hide}
+        onFocus={show}
+        onBlur={hide}
+        onClick={() => (tip.current?.matches(":popover-open") ? hide() : show())}
+        className={`inline-flex size-6 items-center justify-center rounded-full transition-colors hover:bg-raised hover:text-ink ${src ? "text-accent" : "text-ink-3"}`}
+      >
+        <InfoIcon width={14} height={14} />
+      </button>
+      <div
+        ref={tip}
+        id={id}
+        role="tooltip"
+        popover="manual"
+        className="pointer-events-none fixed m-0 w-[min(380px,calc(100vw-16px))] rounded-[12px] border border-line bg-white p-3 text-left text-[12px] leading-5 text-ink shadow-lg"
+      >
+        {src ? (
+          <>
+            <p className="font-semibold">
+              Found at line {src.line}
+              {field.section ? ` · ${field.section}` : ""}
+            </p>
+            <ol className="mt-1.5 rounded-[8px] bg-pearl px-2 py-1.5 font-mono text-[11px]">
+              {src.lines.map((l) => (
+                <li key={l.n} className={`flex gap-2 ${l.n === src.line ? "font-semibold text-ink" : "text-ink-3"}`}>
+                  <span className="w-9 shrink-0 text-right tabular-nums">{l.n}</span>
+                  <span className={`min-w-0 break-words ${l.n === src.line ? "bg-accent/15 px-0.5" : ""}`}>{l.text}</span>
+                </li>
+              ))}
+            </ol>
+            {src.also?.length ? <p className="mt-1.5 text-ink-3">Also on lines {src.also.join(", ")}.</p> : null}
+            <p className="mt-1.5 text-ink-3">Search the document for the highlighted text to find it.</p>
+          </>
+        ) : (
+          <p>
+            Not found in the document text{field.section ? ` (${field.section})` : ""}. It was added by hand, or so every
+            copy has it. Check the document, and remove it if it isn’t needed.
+          </p>
+        )}
+      </div>
+    </>
   );
 }

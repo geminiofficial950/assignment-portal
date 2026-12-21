@@ -1,5 +1,6 @@
 // Shapes shared by the server (store, API) and the client (pages) for trainers.
 import { signatureToken, type Signatures } from "./markdown";
+import type { FieldOwner } from "./types";
 
 /** A field added to a trainer beyond name, email and signature, e.g. "Trainer ID" or "Assessor Signature". */
 export type TrainerExtra = { id: string; label: string; value: string; kind: "text" | "signature" };
@@ -62,7 +63,7 @@ export function trainerBlock(t: TrainerInfo): TrainerBlock {
  * Whether the trainer fills in this detail, not the student. Fields scanned now carry an owner;
  * older ones are judged by their label ("Trainer Signature", "Assessor name").
  */
-export function isTrainerField(f: { label: string; owner?: "student" | "trainer" }): boolean {
+export function isTrainerField(f: { label: string; owner?: FieldOwner }): boolean {
   return f.owner ? f.owner === "trainer" : /\b(trainer|assessor)s?\b/i.test(f.label);
 }
 

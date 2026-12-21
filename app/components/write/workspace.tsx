@@ -11,7 +11,7 @@ import { CheckIcon, DownloadIcon, SpinnerIcon } from "../icons";
 import { Modal } from "../unit-modal";
 import { api, btnPrimary, btnSecondary, card, glassBar, Hint, Segmented, SelectBox } from "../ui";
 import { CopiesPanel, jobKey, type DoneResult, type JobMeta, type Result } from "./copies-panel";
-import { BRIEF_KEY, COUNTRY_KEY, LEVEL_KEY, type GlobalBrief, formatDate, isDateField, isSignatureField, newRow, StudentsTable, trainerForRow, type Row, type RowProgress } from "./students-table";
+import { BRIEF_KEY, COUNTRY_KEY, LEVEL_KEY, type GlobalBrief, formatDate, isDateField, isOptionalField, isSignatureField, newRow, StudentsTable, trainerForRow, type Row, type RowProgress } from "./students-table";
 import { answerKey, UnitsPanel, type ReadyUnit } from "./units-panel";
 import { SavedAnswersModal } from "./saved-answers-modal";
 import { createTypewriter, liveFraction, streamAnswers, waitingFraction } from "./live-answers";
@@ -76,7 +76,11 @@ export function WriteWorkspace({ initialCourses, trainers }: { initialCourses: C
   // The trainer for all students; a student can have their own (see TRAINER_KEY), like the brief.
   const [trainerId, setTrainerId] = useState("");
   const allFields = mergeFields(units);
-  const fields = allFields.filter((f) => !isTrainerField(f));
+  // Student and supervisor details are columns. Blanks inside tasks are part of the work, and a supervisor
+  // signs their own part, so neither is a column (both stay blank in the copies).
+  const fields = allFields.filter(
+    (f) => !isTrainerField(f) && f.owner !== "task" && !(isOptionalField(f) && isSignatureField(f)),
+  );
   const trainerFields = allFields.filter(isTrainerField);
 
   const [rows, setRows] = useState<Row[]>(() => Array.from({ length: 5 }, newRow));
@@ -122,7 +126,7 @@ export function WriteWorkspace({ initialCourses, trainers }: { initialCourses: C
   const filledRows = rows.filter((r) => fields.some((f) => r.values[f.id]?.trim()));
   // A student that has been started must have every detail the assessments ask for, signature included.
   const missingFor = (r: Row) => {
-    const missing = fields.filter((f) => !r.values[f.id]?.trim()).map((f) => f.label);
+    const missing = fields.filter((f) => !isOptionalField(f) && !r.values[f.id]?.trim()).map((f) => f.label);
     if (trainerFields.length > 0) {
       const t = trainerForRow(r, trainers, trainerId);
       if (!t) missing.push(`a trainer (the assessment asks for ${trainerFields.map((f) => f.label).join(", ")})`);
@@ -372,7 +376,7 @@ export function WriteWorkspace({ initialCourses, trainers }: { initialCourses: C
           ...styleFor(row),
           variant: i,
           reword: filledRows.length > 1,
-          signature: fields.filter(isSignatureField).map((f) => row.values[f.id]).find(Boolean),
+          signature: fields.filter((f) => isSignatureField(f) && !isOptionalField(f)).map((f) => row.values[f.id]).find(Boolean),
           trainer: ((t) => {
             if (!t) return undefined;
             const block = trainerBlock(t);
