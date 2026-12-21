@@ -73,14 +73,18 @@ function friendlyError(failures: Failure[]): OpenRouterError {
   if (any((f) => f.status === 401 || /invalid.*key|no auth|user not found/i.test(f.message))) {
     return new OpenRouterError("The AI key is not valid. Check it in Settings and try again.", 502);
   }
+  // Checked before credits: OpenRouter's daily-limit message also mentions credits ("Add 10 credits to unlock…").
+  if (any((f) => f.status === 429 && /per.?day|daily|free-models/i.test(f.message))) {
+    return new OpenRouterError(
+      "Today's free AI limit is used up (it counts per OpenRouter account, not per key). Add credits on OpenRouter, add another AI key in Settings, or try again tomorrow.",
+      429,
+    );
+  }
   if (any((f) => f.status === 402 || /insufficient|credit|payment/i.test(f.message))) {
     return new OpenRouterError("AI credits have run out. Please add credits on OpenRouter and try again.", 402);
   }
   if (any((f) => /key limit|quota/i.test(f.message))) {
     return new OpenRouterError("The AI key has reached its limit. Please raise the limit on OpenRouter and try again.", 402);
-  }
-  if (any((f) => f.status === 429 && /per.?day|daily|free-models/i.test(f.message))) {
-    return new OpenRouterError("Today's free AI limit is used up. Add credits on OpenRouter or try again tomorrow.", 429);
   }
   if (any((f) => f.status === 429)) {
     return new OpenRouterError("The AI is busy right now. Please wait a minute and try again.", 429);
