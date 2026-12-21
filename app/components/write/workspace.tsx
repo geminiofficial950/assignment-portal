@@ -689,6 +689,13 @@ export function WriteWorkspace({ initialCourses, trainers }: { initialCourses: C
                         {units.length - eligible.length} unit(s) skipped: no answers yet
                       </span>
                     )}
+                    {answering.size > 0 && !running && (
+                      // Say why the button waits, instead of leaving it greyed out with no reason.
+                      <span className="mt-1 flex items-center gap-1.5 text-[14px] text-ink-3" role="status">
+                        <SpinnerIcon width={14} height={14} className="text-accent" />
+                        Waiting for the last answers to be written. Copies can start once they finish.
+                      </span>
+                    )}
                   </p>
                   <button type="button" className={btnPrimary} disabled={!canGenerate} onClick={generateAll}>
                     {running && <SpinnerIcon />}
