@@ -10,7 +10,8 @@ import { LIMITS, type GenerateResponse, type QuestionWithAnswer } from "@/lib/ty
 export const maxDuration = 300;
 
 const MAX_FIELDS = LIMITS.fields;
-const MAX_VALUE_CHARS = 200;
+// Long answers in a task's form ("Describe the incident…") need room; short details stay short anyway.
+const MAX_VALUE_CHARS = 1000;
 /** Brief for all students plus the student's own brief. */
 const MAX_BRIEF_CHARS = 3200;
 /**
@@ -94,6 +95,7 @@ For each answer: keep every fact and point, but write it fresh in this student's
 ${voice(req)}
 
 Keep any list as a list, one item per line starting with "- ".
+Keep the same number of points. When a line starts with a part's name and a colon (for example "Description: …" or "Life domain: Physical"), keep that name and colon at the start of the line, exactly as written: each part goes into its own box in the document.
 Reply with one JSON object only, no prose:
 { "answers": [ { "key": "a1", "answer": "..." } ] }
 Include every key you were given, exactly once. Do not add other keys.`;
@@ -139,9 +141,19 @@ ${batch.map((q) => `key ${q.key}\nQuestion [${q.number}]: ${q.text}\nOriginal an
   return assemble(req, new Map(answered.map((q) => [q.key, rewritten.get(q.key)!])));
 }
 
+/**
+ * One student detail in the copy. A list (a declaration's bullet points, numbered items) goes under its
+ * label as a real list, the way the document shows it; anything else stays on one line.
+ */
+function detailLines(d: { label: string; value: string }): string[] {
+  const items = d.value.split("\n").map((l) => l.trim()).filter(Boolean);
+  const isList = items.length > 1 && items.every((l) => /^(- |\d+\. )/.test(l));
+  return isList ? [`**${d.label}:**`, "", ...items, ""] : [`**${d.label}:** ${items.join(" ")}`];
+}
+
 /** Builds the copy: title, student details, then every question with its answer (blank if none). */
 function assemble(req: ValidRequest, byIndex: Map<string, string>): string {
-  const lines = [`# ${req.title}`, "", ...req.details.map((d) => `**${d.label}:** ${d.value}`), ""];
+  const lines = [`# ${req.title}`, "", ...req.details.flatMap(detailLines), ""];
   req.questions.forEach((q, i) => {
     lines.push(`## ${q.number}. ${oneLine(q.text)}`, "");
     const answer = byIndex.get(`a${i + 1}`);

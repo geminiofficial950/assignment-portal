@@ -164,7 +164,7 @@ export async function PATCH(request: Request, ctx: Ctx) {
         while (used.has(id)) id = `${id}_2`;
         used.add(id);
         // A kept field keeps where it was found; one added by hand has no source.
-        return { id, label, hint: same?.hint, owner: same?.owner, section: same?.section, source: same?.source };
+        return { id, label, hint: same?.hint, owner: same?.owner, section: same?.section, source: same?.source, kind: same?.kind, options: same?.options };
       });
     });
     return Response.json({ courses: await listCourses() });

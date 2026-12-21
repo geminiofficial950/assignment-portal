@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { CourseInfo } from "@/lib/course-types";
 import type { GenerateRequest, StudentField } from "@/lib/types";
 import { DEFAULT_COUNTRY, type EnglishLevel } from "@/lib/writing-style";
-import { downloadDocx, downloadZip, safeFileName, type ExportItem } from "@/lib/export-docx";
+import { downloadDocx, downloadZip, fillsWordFile, loadUploadedFile, safeFileName, type ExportItem, type ExportReport } from "@/lib/export-docx";
 import { SIGNATURE_TOKEN, type Signatures } from "@/lib/markdown";
 import { CheckIcon, DownloadIcon, SpinnerIcon } from "../icons";
 import { Modal } from "../unit-modal";
@@ -16,7 +16,7 @@ import { answerKey, UnitsPanel, type ReadyUnit } from "./units-panel";
 import { SavedAnswersModal } from "./saved-answers-modal";
 import { createTypewriter, liveFraction, streamAnswers, waitingFraction } from "./live-answers";
 import { CopyEditor } from "./copy-editor";
-import { isMainStudentField } from "@/lib/fields";
+import { formatFieldValue, isMainStudentField } from "@/lib/fields";
 import { isTrainerField, trainerBlock, trainerFieldValue, type TrainerInfo } from "@/lib/trainer-types";
 
 const CONCURRENCY = 3;
@@ -41,7 +41,9 @@ function mergeFields(units: ReadyUnit[]): StudentField[] {
   for (const u of units) {
     for (const f of u.assessment.fields) {
       const id = fieldKey(f.label);
-      if (!merged.has(id)) merged.set(id, { id, label: f.label, hint: f.hint, owner: f.owner });
+      const seen = merged.get(id);
+      // The same detail in several units: keep the version that knows how it is filled in (newer scans).
+      if (!seen || (!seen.kind && f.kind)) merged.set(id, { ...f, id });
     }
   }
   return [...merged.values()];
@@ -335,7 +337,8 @@ export function WriteWorkspace({ initialCourses, trainers }: { initialCourses: C
           if (isTrainerField(f)) return [f.id, rowTrainer ? trainerFieldValue(f, rowTrainer, today) : ""];
           // Only the student's own signature becomes their signature image; others stay blank.
           if (isSignatureField(f)) return [f.id, value && isMainStudentField(f) ? SIGNATURE_TOKEN : ""];
-          return [f.id, isDateField(f) ? formatDate(value) : value];
+          // In the document's own style: dates as DD/MM/YYYY, ticked boxes, numbered lists.
+          return [f.id, isDateField(f) ? formatDate(value) : formatFieldValue(f, value)];
         }),
       ),
       brief: briefFor(row),
@@ -423,17 +426,41 @@ export function WriteWorkspace({ initialCourses, trainers }: { initialCourses: C
     ]);
   }
 
-  const exportItem = (r: DoneResult, withFolder: boolean): ExportItem => ({
-    fileName: safeFileName(withFolder ? `${r.unitCode} - ${r.unitTitle}` : `${r.unitCode} - ${r.unitTitle} - ${r.name}`),
-    markdown: withTrainer(r.content, r),
-    folder: withFolder ? safeFileName(r.name) : undefined,
-    signatures: signaturesOf(r),
-  });
+  const exportItem = (r: DoneResult, withFolder: boolean): ExportItem => {
+    // A Word assessment is filled in itself: the answers go into its own boxes, the rest stays as it is.
+    const a = course?.units.find((u) => u.id === r.unitId)?.assessment;
+    const template =
+      course && a && fillsWordFile(a)
+        ? { load: loadUploadedFile(course.id, r.unitId, a.uploadedAt), questions: a.questions, fields: a.fields }
+        : undefined;
+    return {
+      fileName: safeFileName(withFolder ? `${r.unitCode} - ${r.unitTitle}` : `${r.unitCode} - ${r.unitTitle} - ${r.name}`),
+      // In the document itself the trainer's details go in its own blanks, so no extra section is added.
+      markdown: template ? r.content : withTrainer(r.content, r),
+      folder: withFolder ? safeFileName(r.name) : undefined,
+      signatures: signaturesOf(r),
+      template,
+    };
+  };
+
+  // What the last download could not place in the document, or why it failed.
+  const [exportNote, setExportNote] = useState<string | null>(null);
+  function runExport(job: Promise<ExportReport>) {
+    setExportNote(null);
+    job
+      .then((report) => {
+        const missed = [...new Set(report.flatMap((r) => r.missed))];
+        if (missed.length) {
+          setExportNote(`Left blank, because the document has no space for them: ${missed.slice(0, 12).join(", ")}${missed.length > 12 ? ` and ${missed.length - 12} more` : ""}.`);
+        }
+      })
+      .catch((err) => setExportNote(err instanceof Error ? `Download failed: ${err.message}` : "Download failed."));
+  }
 
   function downloadStudent(rowId: string) {
     const mine = doneList.filter((r) => r.rowId === rowId);
-    if (mine.length === 1) void downloadDocx(exportItem(mine[0], false));
-    else if (mine.length > 1) void downloadZip(mine.map((r) => exportItem(r, false)), safeFileName(mine[0].name));
+    if (mine.length === 1) runExport(downloadDocx(exportItem(mine[0], false)));
+    else if (mine.length > 1) runExport(downloadZip(mine.map((r) => exportItem(r, false)), safeFileName(mine[0].name)));
   }
 
   const readResult = reading ? results[reading] : undefined;
@@ -686,6 +713,13 @@ export function WriteWorkspace({ initialCourses, trainers }: { initialCourses: C
                         {units.length - eligible.length} unit(s) skipped: no answers yet
                       </span>
                     )}
+                    {answering.size > 0 && !running && (
+                      // Say why the button waits, instead of leaving it greyed out with no reason.
+                      <span className="mt-1 flex items-center gap-1.5 text-[14px] text-ink-3" role="status">
+                        <SpinnerIcon width={14} height={14} className="text-accent" />
+                        Waiting for the last answers to be written. Copies can start once they finish.
+                      </span>
+                    )}
                   </p>
                   <button type="button" className={btnPrimary} disabled={!canGenerate} onClick={generateAll}>
                     {running && <SpinnerIcon />}
@@ -706,9 +740,11 @@ export function WriteWorkspace({ initialCourses, trainers }: { initialCourses: C
                           className={`${btnSecondary} ml-auto`}
                           disabled={running}
                           onClick={() =>
-                            void downloadZip(
-                              doneList.map((r) => exportItem(r, true)),
-                              safeFileName(`${course?.code ?? "Course"} assessments`),
+                            runExport(
+                              downloadZip(
+                                doneList.map((r) => exportItem(r, true)),
+                                safeFileName(`${course?.code ?? "Course"} assessments`),
+                              ),
                             )
                           }
                         >
@@ -717,12 +753,17 @@ export function WriteWorkspace({ initialCourses, trainers }: { initialCourses: C
                         </button>
                       )}
                     </div>
+                    {exportNote && (
+                      <p className="text-[14px] text-ink-2" role="status">
+                        {exportNote}
+                      </p>
+                    )}
                     <CopiesPanel
                       results={resultList}
                       highlightRow={highlightRow}
                       running={running}
                       onRead={(r) => setReading(jobKey(r.rowId, r.unitId))}
-                      onDownload={(r) => void downloadDocx(exportItem(r, false))}
+                      onDownload={(r) => runExport(downloadDocx(exportItem(r, false)))}
                       onDownloadStudent={downloadStudent}
                       onRetry={retry}
                     />
@@ -799,7 +840,10 @@ export function WriteWorkspace({ initialCourses, trainers }: { initialCourses: C
               const key = reading!;
               setResults((r) => (r[key]?.status === "done" ? { ...r, [key]: { ...r[key], content } } : r));
             }}
-            onDownload={(content) => void downloadDocx({ ...exportItem(readResult, false), markdown: withTrainer(content, readResult) })}
+            onDownload={(content) => {
+              const item = exportItem(readResult, false);
+              runExport(downloadDocx({ ...item, markdown: item.template ? content : withTrainer(content, readResult) }));
+            }}
           />
         </Modal>
       )}

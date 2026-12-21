@@ -10,6 +10,7 @@ import { BriefModal } from "./brief-modal";
 import { SignatureModal } from "./signature-modal";
 import { btnGhost, btnIcon, btnPrimarySmall, btnSecondary, inputBase } from "../ui";
 import { Modal } from "../unit-modal";
+import { inputFor, kindNote, listItems } from "@/lib/fields";
 
 export type Row = { id: string; values: Record<string, string> };
 /** Progress of one student's copies across the selected units. */
@@ -532,19 +533,7 @@ function MoreDetailsModal({
               </h3>
               <div className="grid gap-x-3 gap-y-2 sm:grid-cols-2">
                 {items.map((f) => (
-                  <label key={f.id} className="block min-w-0">
-                    <span className="mb-1 block truncate text-[12px] text-ink-3" title={f.section ? `${f.label} · ${f.section}` : f.label}>
-                      {f.label}
-                    </span>
-                    <input
-                      type={isDateField(f) ? "date" : "text"}
-                      value={row.values[f.id] ?? ""}
-                      maxLength={200}
-                      placeholder={isDateField(f) ? undefined : f.hint ? `e.g. ${f.hint}` : undefined}
-                      onChange={(e) => setValue(f.id, e.target.value)}
-                      className={`${inputBase} h-9 text-[14px]`}
-                    />
-                  </label>
+                  <DetailInput key={f.id} field={f} value={row.values[f.id] ?? ""} onChange={(v) => setValue(f.id, v)} />
                 ))}
               </div>
             </section>
@@ -558,4 +547,131 @@ function MoreDetailsModal({
       </div>
     </Modal>
   );
+}
+
+/**
+ * One optional detail, filled in the way the document asks: a tick box, one of its options,
+ * a few sentences, a numbered list, a date or a time. A note under it says which.
+ */
+function DetailInput({ field: f, value, onChange }: { field: StudentField; value: string; onChange: (v: string) => void }) {
+  const { kind, options } = inputFor(f);
+  const note = kindNote(kind);
+  const isList = kind === "list" || kind === "bullets";
+  const wide = kind === "long" || isList || kind === "choice";
+  // Each line of a list starts with its marker, like the document: "• " or "1. ", "2. "…
+  const marker = (n: number) => (kind === "bullets" ? "• " : `${n}. `);
+  const label = (
+    <span className="mb-1 block truncate text-[12px] text-ink-3" title={f.section ? `${f.label} · ${f.section}` : f.label}>
+      {f.label}
+    </span>
+  );
+  const noteEl = note ? <span className="mt-1 block text-[11px] text-ink-3/80">{note}</span> : null;
+
+  if (kind === "check") {
+    return (
+      <label className="flex min-w-0 cursor-pointer items-center gap-2.5 rounded-[11px] border border-line-strong bg-card px-3 py-2 sm:self-end">
+        <input
+          type="checkbox"
+          checked={Boolean(value)}
+          onChange={(e) => onChange(e.target.checked ? "yes" : "")}
+          className="size-4 shrink-0 accent-[var(--color-accent)]"
+        />
+        <span className="min-w-0 truncate text-[14px]" title={f.label}>
+          {f.label}
+        </span>
+        <span className="ml-auto shrink-0 text-[11px] text-ink-3">Tick box</span>
+      </label>
+    );
+  }
+
+  if (kind === "choice") {
+    return (
+      <fieldset className="min-w-0 sm:col-span-2">
+        <legend className="mb-1 text-[12px] text-ink-3">{f.label}</legend>
+        <div className="flex flex-wrap gap-2">
+          {(options ?? ["Yes", "No"]).map((o) => (
+            <button
+              key={o}
+              type="button"
+              aria-pressed={value === o}
+              onClick={() => onChange(value === o ? "" : o)}
+              className={`inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-[14px] transition-colors ${
+                value === o ? "border-accent bg-accent-soft text-accent" : "border-line-strong bg-card text-ink hover:bg-raised"
+              }`}
+            >
+              <span aria-hidden="true">{value === o ? "☑" : "☐"}</span>
+              {o}
+            </button>
+          ))}
+        </div>
+        {noteEl}
+      </fieldset>
+    );
+  }
+
+  return (
+    <label className={`block min-w-0 ${wide ? "sm:col-span-2" : ""}`}>
+      {label}
+      {kind === "long" || isList ? (
+        <textarea
+          rows={isList ? 4 : 3}
+          value={value}
+          maxLength={1000}
+          placeholder={
+            kind === "bullets"
+              ? "• I declare that this work is my own\n• I have not copied anyone else’s work"
+              : kind === "list"
+                ? "1. First item\n2. Second item"
+                : kind === "long"
+                  ? "Write the answer in a few sentences"
+                  : promptFor(f)
+          }
+          onFocus={(e) => {
+            if (isList && !e.currentTarget.value) onChange(marker(1));
+          }}
+          onKeyDown={(e) => {
+            if (!isList || e.key !== "Enter" || e.shiftKey) return;
+            e.preventDefault();
+            // Read the box itself, not the last render: fast typing can be ahead of it.
+            const el = e.currentTarget;
+            const before = el.value.slice(0, el.selectionStart);
+            const after = el.value.slice(el.selectionEnd);
+            const n = before.split("\n").length + 1;
+            const next = `${before}\n${marker(n)}${after}`;
+            onChange(next);
+            const caret = before.length + 1 + marker(n).length;
+            requestAnimationFrame(() => el.setSelectionRange(caret, caret));
+          }}
+          onBlur={(e) => {
+            if (isList && listItems(e.currentTarget.value).length === 0) onChange(""); // only markers typed
+          }}
+          onChange={(e) => onChange(e.target.value)}
+          className={`${inputBase} h-auto py-2 text-[14px] leading-6`}
+        />
+      ) : (
+        <input
+          type={kind === "date" ? "date" : kind === "time" ? "time" : "text"}
+          value={value}
+          maxLength={200}
+          placeholder={kind === "text" ? promptFor(f) : undefined}
+          onChange={(e) => onChange(e.target.value)}
+          className={`${inputBase} h-9 text-[14px]`}
+        />
+      )}
+      {noteEl}
+    </label>
+  );
+}
+
+/**
+ * What to type, never a made-up example: "Enter supervisor name". A question ("If yes to nurse, who?")
+ * asks for the answer instead.
+ */
+function promptFor(f: StudentField): string {
+  const label = f.label.replace(/[:?]\s*$/, "").trim();
+  if (/\?\s*$/.test(f.label) || label.split(/\s+/).length > 5) return "Type the answer";
+  return `Enter ${label
+    .split(/\s+/)
+    .map((w) => (/^[A-Z]{2,}$/.test(w) || /^([A-Z]\.){2,}/.test(w) ? w : w.toLowerCase()))
+    .join(" ")}`;
 }
