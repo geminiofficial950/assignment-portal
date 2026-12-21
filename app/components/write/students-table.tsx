@@ -626,23 +626,24 @@ function DetailInput({ field: f, value, onChange }: { field: StudentField; value
                   ? "Write the answer in a few sentences"
                   : promptFor(f)
           }
-          onFocus={() => {
-            if (isList && !value) onChange(marker(1));
+          onFocus={(e) => {
+            if (isList && !e.currentTarget.value) onChange(marker(1));
           }}
           onKeyDown={(e) => {
             if (!isList || e.key !== "Enter" || e.shiftKey) return;
             e.preventDefault();
+            // Read the box itself, not the last render: fast typing can be ahead of it.
             const el = e.currentTarget;
-            const before = value.slice(0, el.selectionStart);
-            const after = value.slice(el.selectionEnd);
+            const before = el.value.slice(0, el.selectionStart);
+            const after = el.value.slice(el.selectionEnd);
             const n = before.split("\n").length + 1;
             const next = `${before}\n${marker(n)}${after}`;
             onChange(next);
             const caret = before.length + 1 + marker(n).length;
             requestAnimationFrame(() => el.setSelectionRange(caret, caret));
           }}
-          onBlur={() => {
-            if (isList && listItems(value).length === 0) onChange(""); // only markers typed
+          onBlur={(e) => {
+            if (isList && listItems(e.currentTarget.value).length === 0) onChange(""); // only markers typed
           }}
           onChange={(e) => onChange(e.target.value)}
           className={`${inputBase} h-auto py-2 text-[14px] leading-6`}
