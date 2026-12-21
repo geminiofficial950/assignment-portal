@@ -48,7 +48,14 @@ export const isSignatureField = (f: StudentField) => /signature|\bsign(ed)?\b/i.
  * the trainer's profile and never appear as columns), so it says so.
  */
 const columnLabel = (f: StudentField) =>
-  isSignatureField(f) && !/student|learner|candidate/i.test(f.label) ? `Student ${f.label.charAt(0).toLowerCase()}${f.label.slice(1)}` : f.label;
+  isOptionalField(f)
+    ? `${f.label} (optional)`
+    : isSignatureField(f) && !/student|learner|candidate/i.test(f.label)
+      ? `Student ${f.label.charAt(0).toLowerCase()}${f.label.slice(1)}`
+      : f.label;
+
+/** Workplace supervisor details: a column, but a student can be written without them. */
+export const isOptionalField = (f: StudentField) => f.owner === "supervisor";
 
 /** A column gets a calendar picker when its label is about a date. */
 export const isDateField = (f: StudentField) => /\bdate\b|\bdob\b/i.test(f.label);
@@ -205,7 +212,7 @@ export function StudentsTable({
               const p = progress[row.id];
               // Once a student is started, every detail is needed; empty ones are marked.
               const started = fields.some((f) => row.values[f.id]?.trim());
-              const miss = (f: StudentField) => started && !row.values[f.id]?.trim();
+              const miss = (f: StudentField) => started && !isOptionalField(f) && !row.values[f.id]?.trim();
               const missCls = "ring-1 ring-inset ring-negative/60 bg-negative/[0.05]";
               return (
                 <tr key={row.id} className="border-b border-line last:border-b-0">

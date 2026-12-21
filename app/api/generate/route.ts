@@ -9,7 +9,7 @@ import { LIMITS, type GenerateResponse, type QuestionWithAnswer } from "@/lib/ty
 // AI calls can be slow on free models, and several models may be tried in turn.
 export const maxDuration = 300;
 
-const MAX_FIELDS = 16;
+const MAX_FIELDS = LIMITS.fields;
 const MAX_VALUE_CHARS = 200;
 /** Brief for all students plus the student's own brief. */
 const MAX_BRIEF_CHARS = 3200;

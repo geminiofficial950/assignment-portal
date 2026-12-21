@@ -1,5 +1,6 @@
 import { handleError, jsonError, readJson } from "@/lib/api";
 import { checkUploadId, takeUpload } from "@/lib/uploads";
+import { LIMITS } from "@/lib/types";
 import { OpenRouterError } from "@/lib/openrouter";
 import { scanAssessment } from "@/lib/scan";
 import {
@@ -150,7 +151,7 @@ export async function PATCH(request: Request, ctx: Ctx) {
       if (label && !labels.some((l) => l.toLowerCase() === label.toLowerCase())) labels.push(label);
     }
     if (labels.length === 0) return jsonError("Keep at least one field.", 400);
-    if (labels.length > 16) return jsonError("A unit can have at most 16 fields.", 400);
+    if (labels.length > LIMITS.fields) return jsonError(`A unit can have at most ${LIMITS.fields} fields.`, 400);
 
     await updateCourse(courseId, (course) => {
       const unit = findUnit(course, unitId);
@@ -162,7 +163,8 @@ export async function PATCH(request: Request, ctx: Ctx) {
         let id = same?.id ?? (label.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "field");
         while (used.has(id)) id = `${id}_2`;
         used.add(id);
-        return { id, label, hint: same?.hint, owner: same?.owner };
+        // A kept field keeps where it was found; one added by hand has no source.
+        return { id, label, hint: same?.hint, owner: same?.owner, section: same?.section, source: same?.source };
       });
     });
     return Response.json({ courses: await listCourses() });
