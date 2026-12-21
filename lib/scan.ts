@@ -4,9 +4,9 @@
 // line each detail is on, and gets a second, short pass for checklist lines it left out.
 import { chat, OpenRouterError, parseJsonObject } from "./openrouter";
 import { detectKind, extractDocumentText, MAX_DOCUMENT_CHARS, MAX_UPLOAD_BYTES } from "./extract";
-import { LIMITS, type FieldOwner, type FieldSource, type Question, type StudentField } from "./types";
+import { LIMITS, type FieldKind, type FieldOwner, type FieldSource, type Question, type StudentField } from "./types";
 import { MAX_UPLOAD_MB } from "./course-types";
-import { looksLikeStudentDetail } from "./fields";
+import { detectKind as detectFieldKind, looksLikeStudentDetail } from "./fields";
 
 const MAX_FIELDS = LIMITS.fields;
 const MAX_SECOND_PASS = 60;
@@ -39,6 +39,13 @@ For each blank give:
 - "section": the heading of the part it is in, e.g. "Student declaration", "AT3 Incident Report", "AT4 Supervisor Report".
 - "line": the number of the line where the label is.
 - "hint": a short example value.
+- "input": how it is filled in, as the document shows it:
+   "check"  a tick box on its own (an item in a "tick the appropriate box" list, e.g. "Fall", "Sprain")
+   "choice" pick one of the options under it (e.g. "First Aid provided?" with Yes / No); give them in "options"
+   "list"   several items, numbered or bulleted
+   "long"   a few sentences ("Describe…", "State exactly what happened")
+   "date", "time", or "text" for a short line
+- "options": only for "choice", the options as written, e.g. ["Yes", "No"].
 
 One blank, one item: a "Signature: ____ Date: ____" line gives two items. A label repeated in a different section is a different blank: list it again with its own section and line.
 Placeholders like <<Supervisor's name>> inside a sentence are blanks too.
@@ -47,7 +54,7 @@ A checklist of lines that look like blanks is given after the document. Account 
 
 Reply with one JSON object only, no prose:
 {
-  "fields": [ { "label": "Supervisor Name", "owner": "supervisor", "section": "AT4 Supervisor Report", "line": 1395, "hint": "Jane Smith" } ],
+  "fields": [ { "label": "Supervisor Name", "owner": "supervisor", "section": "AT4 Supervisor Report", "line": 1395, "hint": "Jane Smith", "input": "text" } ],
   "skipped": [ 12, 40 ]
 }`;
 
@@ -59,9 +66,10 @@ For each checked line that is a blank (a label with space to write a detail), gi
 - "section": the heading of the part it is in.
 - "line": the checked line's number.
 - "hint": a short example value.
+- "input": "check" (a tick box on its own), "choice" (pick one of the options under it; list them in "options"), "list", "long", "date", "time" or "text".
 
 Reply with one JSON object only, no prose:
-{ "fields": [ { "label": "…", "owner": "student", "section": "…", "line": 0, "hint": "…" } ], "skipped": [ 0 ] }`;
+{ "fields": [ { "label": "…", "owner": "student", "section": "…", "line": 0, "hint": "…", "input": "text" } ], "skipped": [ 0 ] }`;
 
 export type ScanResult = {
   title: string;
@@ -156,7 +164,18 @@ const numbered = (lines: string[], from: number, to: number) =>
     .filter(Boolean)
     .join("\n");
 
-type RawField = { label: string; owner: FieldOwner; section?: string; hint?: string; line: number };
+type RawField = {
+  label: string;
+  owner: FieldOwner;
+  section?: string;
+  hint?: string;
+  line: number;
+  /** How the AI says it is filled in; the document's own tick boxes, when found, win. */
+  input?: FieldKind;
+  options?: string[];
+};
+
+const KINDS: FieldKind[] = ["text", "long", "list", "date", "time", "check", "choice"];
 
 async function scanFields(documentText: string, onAttempt: (model: string, attempt: number) => void): Promise<StudentField[]> {
   const lines = documentText.split("\n");
@@ -228,6 +247,10 @@ function readRawFields(value: unknown, lineCount: number): RawField[] {
       section: cleanString(rec.section, 80) || undefined,
       hint: cleanString(rec.hint, 60) || undefined,
       line: Number.isInteger(line) && line >= 1 && line <= lineCount ? line : 0,
+      input: KINDS.includes(rec.input as FieldKind) ? (rec.input as FieldKind) : undefined,
+      options: Array.isArray(rec.options)
+        ? rec.options.map((o) => cleanString(o, 40)).filter(Boolean).slice(0, 8)
+        : undefined,
     });
   }
   return out;
@@ -322,9 +345,10 @@ function buildFields(raw: RawField[], lines: string[]): StudentField[] {
       owner: f.owner,
       section: f.section,
       source: n ? sourceFor(n, lines) : undefined,
+      ...kindOf(f, n, lines),
     });
   }
-  const fields = [...byLabel.values()];
+  const fields = dropOptionRepeats([...byLabel.values()]);
   if (!fields.some((f) => f.owner === "student")) {
     fields.unshift(
       { id: "student_name", label: "Student name", hint: "Aisha Khan", owner: "student" },
@@ -351,6 +375,36 @@ function isAboutStudent(label: string, line: number, lines: string[]): boolean {
   if (!line) return false;
   const around = lines.slice(Math.max(0, line - 6), line + 1).join(" ");
   return STUDENT_WORDS.test(around);
+}
+
+/**
+ * The document's own tick boxes and lists first, then the AI's reading (it sees options even when the
+ * document's boxes are not in its text), then the label: dates, times, "Describe…".
+ */
+function kindOf(f: RawField, n: number, lines: string[]): { kind: FieldKind; options?: string[] } {
+  const doc = detectFieldKind(f.label, n, lines);
+  const docBoxes = doc.kind === "check" || doc.kind === "list" || (doc.kind === "choice" && doc.options?.join() !== "Yes,No");
+  if (docBoxes) return doc;
+  if (f.input === "choice" && f.options && f.options.length >= 2) return { kind: "choice", options: f.options };
+  if (doc.kind !== "text") return doc; // a yes/no question, a date, a time, a long answer
+  if (f.input === "choice") return { kind: "choice", options: ["Yes", "No"] };
+  return f.input ? { kind: f.input } : doc;
+}
+
+/** An option of a choice listed again as its own tick box ("Not applicable" under "Was the family informed?"). */
+function dropOptionRepeats(fields: StudentField[]): StudentField[] {
+  return fields.filter((f) => {
+    if (f.kind !== "check" || !f.source) return true;
+    const line = f.source.line;
+    return !fields.some(
+      (c) =>
+        c.kind === "choice" &&
+        c.source &&
+        line > c.source.line &&
+        line - c.source.line <= 16 &&
+        c.options?.some((o) => o.toLowerCase() === f.label.toLowerCase()),
+    );
+  });
 }
 
 const OWNER_WORD: Record<FieldOwner, string> = { student: "Student", trainer: "Assessor", supervisor: "Supervisor", task: "" };

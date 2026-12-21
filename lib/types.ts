@@ -16,10 +16,22 @@ export type FieldSource = {
   also?: number[];
 };
 
+/**
+ * How a detail is filled in, as the document shows it:
+ *  text   a short line            long   a few sentences ("Describe…", "State exactly what happened")
+ *  list   one item per line, numbered as in the document
+ *  date   a date ("D.O.B ____ / ____ / ____")   time   a time ("___ a.m. / p.m.")
+ *  check  a tick box on its own ("☐ Fall")       choice one of the options under it ("☐ Yes ☐ No")
+ */
+export type FieldKind = "text" | "long" | "list" | "date" | "time" | "check" | "choice";
+
 export type StudentField = {
   id: string;
   label: string;
   hint?: string;
+  kind?: FieldKind;
+  /** For "choice": the options as the document lists them, e.g. ["Yes", "No"]. */
+  options?: string[];
   owner?: FieldOwner;
   /** The part of the document it is in, e.g. "AT3 Incident Report". */
   section?: string;

@@ -10,7 +10,8 @@ import { LIMITS, type GenerateResponse, type QuestionWithAnswer } from "@/lib/ty
 export const maxDuration = 300;
 
 const MAX_FIELDS = LIMITS.fields;
-const MAX_VALUE_CHARS = 200;
+// Long answers in a task's form ("Describe the incident…") need room; short details stay short anyway.
+const MAX_VALUE_CHARS = 1000;
 /** Brief for all students plus the student's own brief. */
 const MAX_BRIEF_CHARS = 3200;
 /**

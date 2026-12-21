@@ -16,7 +16,7 @@ import { answerKey, UnitsPanel, type ReadyUnit } from "./units-panel";
 import { SavedAnswersModal } from "./saved-answers-modal";
 import { createTypewriter, liveFraction, streamAnswers, waitingFraction } from "./live-answers";
 import { CopyEditor } from "./copy-editor";
-import { isMainStudentField } from "@/lib/fields";
+import { formatFieldValue, isMainStudentField } from "@/lib/fields";
 import { isTrainerField, trainerBlock, trainerFieldValue, type TrainerInfo } from "@/lib/trainer-types";
 
 const CONCURRENCY = 3;
@@ -41,7 +41,9 @@ function mergeFields(units: ReadyUnit[]): StudentField[] {
   for (const u of units) {
     for (const f of u.assessment.fields) {
       const id = fieldKey(f.label);
-      if (!merged.has(id)) merged.set(id, { id, label: f.label, hint: f.hint, owner: f.owner });
+      const seen = merged.get(id);
+      // The same detail in several units: keep the version that knows how it is filled in (newer scans).
+      if (!seen || (!seen.kind && f.kind)) merged.set(id, { ...f, id });
     }
   }
   return [...merged.values()];
@@ -335,7 +337,8 @@ export function WriteWorkspace({ initialCourses, trainers }: { initialCourses: C
           if (isTrainerField(f)) return [f.id, rowTrainer ? trainerFieldValue(f, rowTrainer, today) : ""];
           // Only the student's own signature becomes their signature image; others stay blank.
           if (isSignatureField(f)) return [f.id, value && isMainStudentField(f) ? SIGNATURE_TOKEN : ""];
-          return [f.id, isDateField(f) ? formatDate(value) : value];
+          // In the document's own style: dates as DD/MM/YYYY, ticked boxes, numbered lists.
+          return [f.id, isDateField(f) ? formatDate(value) : formatFieldValue(f, value)];
         }),
       ),
       brief: briefFor(row),
