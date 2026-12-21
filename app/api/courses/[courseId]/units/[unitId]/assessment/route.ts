@@ -1,4 +1,5 @@
-import { handleError, jsonError } from "@/lib/api";
+import { handleError, jsonError, readJson } from "@/lib/api";
+import { checkUploadId, takeUpload } from "@/lib/uploads";
 import { OpenRouterError } from "@/lib/openrouter";
 import { scanAssessment } from "@/lib/scan";
 import {
@@ -37,10 +38,18 @@ export async function POST(request: Request, ctx: Ctx) {
     ({ courseId, unitId } = await ctx.params);
     // Fail fast if the unit does not exist, before spending an AI call.
     await assertUnitExists(courseId, unitId);
-    const form = await request.formData().catch(() => null);
-    const value = form?.get("file");
-    if (!(value instanceof File)) return jsonError("No file was uploaded.", 400);
-    file = value;
+    if (request.headers.get("content-type")?.includes("application/json")) {
+      // A file sent in parts to /api/uploads: { uploadId, parts, fileName }.
+      const body = await readJson(request);
+      const fileName = typeof body.fileName === "string" ? body.fileName.trim().slice(0, 200) : "";
+      if (!fileName) return jsonError("The file name is missing.", 400);
+      file = await takeUpload(checkUploadId(body.uploadId), Number(body.parts), fileName);
+    } else {
+      const form = await request.formData().catch(() => null);
+      const value = form?.get("file");
+      if (!(value instanceof File)) return jsonError("No file was uploaded.", 400);
+      file = value;
+    }
   } catch (err) {
     return handleError(err, "Could not upload the assessment.");
   }

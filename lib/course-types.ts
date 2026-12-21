@@ -33,8 +33,14 @@ export type CourseInfo = {
   units: UnitInfo[];
 };
 
-/** Vercel refuses request bodies over 4.5 MB, so uploads stay under that. */
-export const MAX_UPLOAD_MB = 4;
+/** Largest assessment file that can be uploaded. */
+export const MAX_UPLOAD_MB = 20;
+
+/**
+ * Vercel refuses request bodies over 4.5 MB, so files are sent in parts of this size
+ * and joined on the server.
+ */
+export const UPLOAD_PART_BYTES = 3 * 1024 * 1024;
 
 export const COURSE_LIMITS = {
   code: 30,

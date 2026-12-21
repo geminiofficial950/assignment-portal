@@ -38,6 +38,6 @@ The model is chosen automatically. Muse Ember 1.1 is tried first; if it fails, f
 
 - Scanned PDFs (images only) are not supported; the file needs selectable text.
 - Documents longer than 60,000 characters are cut to the first 60,000.
-- Uploads are limited to 4 MB, because Vercel refuses request bodies over 4.5 MB.
+- Uploads can be up to 20 MB. Vercel refuses request bodies over 4.5 MB, so larger files are sent in 3 MB parts to `/api/uploads`, kept briefly in MongoDB (they expire after an hour) and joined before the scan.
 - AI routes allow up to 300 seconds (`maxDuration`); on the Vercel Hobby plan that is the maximum.
 - There is no login. Do not deploy this publicly as is: anyone with the URL could use your OpenRouter credits.

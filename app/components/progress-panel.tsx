@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTasks, type Task } from "@/lib/progress";
 
 const STEP_MS = 12;
@@ -8,9 +8,25 @@ const STEP_MS = 12;
 /** Floating panel listing every running save or processing step. */
 export function ProgressPanel() {
   const tasks = useTasks();
+  const ref = useRef<HTMLDivElement>(null);
+
+  // Popups use <dialog>.showModal(), which draws them in the browser's top layer, above any z-index.
+  // The panel is a popover so it joins that layer too; re-showing it moves it above whatever popup
+  // opened since, so progress started from inside a popup stays visible.
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof el.showPopover !== "function") return;
+    if (el.matches(":popover-open")) el.hidePopover();
+    el.showPopover();
+  }, [tasks]);
+
   if (!tasks.length) return null;
   return (
-    <div className="pointer-events-none fixed bottom-5 left-1/2 z-50 flex w-[min(440px,calc(100%-2rem))] -translate-x-1/2 flex-col gap-2">
+    <div
+      ref={ref}
+      popover="manual"
+      className="pointer-events-none fixed inset-auto bottom-5 left-1/2 m-0 flex w-[min(440px,calc(100%-2rem))] -translate-x-1/2 flex-col gap-2 overflow-visible border-0 bg-transparent p-0"
+    >
       {tasks.map((t) => (
         <ProgressRow key={t.id} task={t} />
       ))}
