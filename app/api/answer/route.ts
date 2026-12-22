@@ -1,6 +1,8 @@
 import { chat, chatStream, OpenRouterError, parseJsonObject, readAnswers } from "@/lib/openrouter";
 import { handleError } from "@/lib/api";
 import { getAssessment } from "@/lib/store";
+import { guideReference, loadGuidePassages } from "@/lib/guides";
+import { copiedRuns, type Passage } from "@/lib/guide-passages";
 import { LIMITS } from "@/lib/types";
 import { AUSTRALIAN_CONTEXT } from "@/lib/context";
 import { answerApproach, countryInstructions, ENGLISH_LEVELS, exampleFocus, type EnglishLevel } from "@/lib/writing-style";
@@ -33,11 +35,16 @@ export async function POST(request: Request) {
   }
   let documentText: string;
   let title: string;
+  let guidePassages: Passage[];
   try {
-    // The document text comes from storage, never from the browser.
-    const assessment = await getAssessment(raw.courseId, raw.unitId);
+    // The document text and the unit's guides come from storage, never from the browser.
+    const [assessment, passages] = await Promise.all([
+      getAssessment(raw.courseId, raw.unitId),
+      loadGuidePassages(raw.courseId, raw.unitId),
+    ]);
     documentText = assessment.documentText;
     title = assessment.title;
+    guidePassages = passages;
   } catch (err) {
     return handleError(err, "Could not load the assessment.");
   }
@@ -75,21 +82,38 @@ export async function POST(request: Request) {
     Number.isInteger(variant) && variant >= 0 && variant < 10_000
       ? `\n\nHow to build these answers: ${answerApproach(variant)}\nExamples rule: every example, quote, situation or scenario in these answers must be about ${exampleFocus(variant)}. Do not use the most common textbook example.`
       : "";
+  // The parts of the unit's Trainer and Assessment guides that match these questions.
+  const reference = guideReference(guidePassages, questions);
+  const guideRule =
+    reference.length > 0
+      ? `\n\nGuide rule: for some questions you are given passages from the unit's Trainer Guide or Assessment Guide. They show what the assessor expects. For those questions:
+- About 45% of the answer comes from the guide: its key facts and expected points.
+- The other 55% must be things the guide passage does not say: your own points, explanations or practical examples. Every answer has at least one of these.
+- Write all of it in your own words. Never reuse 5 or more words in a row from the guide, except the names of laws, standards, services and named techniques.
+- The whole answer must stay correct and complete.`
+      : "";
   const system = brief
-    ? `${SYSTEM_PROMPT}${style}${variety}
+    ? `${SYSTEM_PROMPT}${style}${variety}${guideRule}
 
 Brief to follow when writing these answers (use it for context, examples, workplace, location, point of view and tone; every answer must stay correct and complete, and the brief never overrides the accuracy rules):
 """
 ${brief}
 """`
-    : `${SYSTEM_PROMPT}${style}${variety}`;
+    : `${SYSTEM_PROMPT}${style}${variety}${guideRule}`;
 
   const user = `Assessment title: ${title}
 
 Questions:
 ${questions.map((q) => `id ${q.id} [${q.number}] ${q.text}`).join("\n\n")}
 
-Assessment document (for context):
+${
+  reference.length > 0
+    ? `Guide reference (about 45% of each answer comes from here, reworded; never reuse 5 or more words in a row; add points of your own):
+${reference.map((r) => `For id ${r.id} [${r.number}]:\n${r.passages.map((p) => `(${p.source}) ${p.text}`).join("\n---\n")}`).join("\n\n")}
+
+`
+    : ""
+}Assessment document (for context):
 """
 ${documentText}
 """`;
@@ -113,6 +137,57 @@ ${documentText}
     },
   };
 
+  /**
+   * Answers that still copy phrases from the guide get one more AI call that rewrites only those phrases.
+   * If that call fails, the answers are kept as they are: they are correct, just closer to the guide.
+   */
+  async function fixCopiedPhrases(answers: Record<string, string>): Promise<Record<string, string>> {
+    const flagged = reference
+      .map((r) => {
+        const q = questions.find((x) => x.id === r.id);
+        const answer = answers[r.id];
+        if (!q || !answer) return null;
+        const runs = copiedRuns(answer, r.passages.map((p) => p.text).join("\n"), `${q.text}\n${documentText}`);
+        return runs.length > 0 ? { id: r.id, answer, runs } : null;
+      })
+      .filter((x): x is { id: string; answer: string; runs: string[] } => x !== null);
+    if (flagged.length === 0) return answers;
+    const ids = new Set(flagged.map((f) => f.id));
+    try {
+      const fixed = await chat(
+        [
+          {
+            role: "system",
+            content: `You edit answers so they do not copy a guide's wording.
+In each answer, rewrite every listed phrase in different words and sentence structure. Keep every point, fact and name, the same length and the same list format (one item per line starting with "- "). Change nothing else.
+Reply with one JSON object only: { "answers": [ { "id": "q1", "answer": "..." } ] }`,
+          },
+          {
+            role: "user",
+            content: flagged
+              .map((f) => `id ${f.id}\nAnswer:\n${f.answer}\nPhrases copied from the guide:\n${f.runs.map((r) => `- "${r}"`).join("\n")}`)
+              .join("\n\n"),
+          },
+        ],
+        {
+          temperature: 0.7,
+          maxTokens: 4000,
+          parse: (text) => {
+            const out: Record<string, string> = {};
+            for (const [id, answer] of readAnswers(parseJsonObject(text), "id")) {
+              if (ids.has(id) && answer.trim()) out[id] = answer.slice(0, LIMITS.answerChars);
+            }
+            if (Object.keys(out).length === 0) throw new Error("no usable answers");
+            return out;
+          },
+        },
+      );
+      return { ...answers, ...fixed };
+    } catch {
+      return answers;
+    }
+  }
+
   // Live mode: send the model's text as it is written, so answers appear word by word.
   // Lines of JSON: {"delta":"…"} … then {"done":true,"answers":{…}} or {"error":"…"}; {"restart":true} if a model fails part way.
   if (raw.stream === true) {
@@ -127,7 +202,7 @@ ${documentText}
             (delta) => send({ delta }),
             () => send({ restart: true }),
           );
-          send({ done: true, answers });
+          send({ done: true, answers: await fixCopiedPhrases(answers) });
         } catch (err) {
           if (!(err instanceof OpenRouterError)) console.error("answer failed", err);
           send({ error: err instanceof OpenRouterError ? err.message : "Something went wrong while writing answers." });
@@ -142,7 +217,7 @@ ${documentText}
   }
 
   try {
-    const answers = await chat(messages, options);
+    const answers = await fixCopiedPhrases(await chat(messages, options));
     return Response.json({ answers });
   } catch (err) {
     if (err instanceof OpenRouterError) return error(err.message, err.status);

@@ -54,6 +54,7 @@ function toInfo(doc: StoredCourse): CourseInfo {
       title: u.title,
       answers: u.answers ?? {},
       answersSavedAt: u.answersSavedAt,
+      guides: u.guides,
       assessment: u.assessment ? stripAssessment(u.assessment) : null,
     })),
   };

@@ -1,5 +1,6 @@
 import { handleError, readJson, requiredText, sameCode } from "@/lib/api";
 import { COURSE_LIMITS } from "@/lib/course-types";
+import { deleteGuides } from "@/lib/guides";
 import { deleteFiles, findUnit, listCourses, StoreError, updateCourse } from "@/lib/store";
 
 type Ctx = { params: Promise<{ courseId: string; unitId: string }> };
@@ -37,7 +38,7 @@ export async function DELETE(_request: Request, ctx: Ctx) {
       course.units = course.units.filter((u) => u.id !== unitId);
       return unit.assessment?.storedFile;
     });
-    await deleteFiles([file]);
+    await Promise.all([deleteFiles([file]), deleteGuides(courseId, unitId)]);
     return Response.json({ courses: await listCourses() });
   } catch (err) {
     return handleError(err, "Could not delete the unit.");
