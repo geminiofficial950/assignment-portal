@@ -3,7 +3,7 @@ import { handleError, jsonError } from "@/lib/api";
 import { getAssessment } from "@/lib/store";
 import { AUSTRALIAN_CONTEXT } from "@/lib/context";
 import { MAX_DOCUMENT_CHARS } from "@/lib/extract";
-import { answerApproach, countryInstructions, ENGLISH_LEVELS, type EnglishLevel } from "@/lib/writing-style";
+import { answerApproach, countryInstructions, ENGLISH_LEVELS, exampleFocus, type EnglishLevel } from "@/lib/writing-style";
 import { LIMITS, type GenerateResponse, type QuestionWithAnswer } from "@/lib/types";
 
 // AI calls can be slow on free models, and several models may be tried in turn.
@@ -69,7 +69,8 @@ ${brief}
 
 English level ${level} of 5 (${style.label}): ${style.instructions}
 Regional voice: ${countryInstructions(country)}
-How this student builds answers: ${answerApproach(variant)}${briefLine}`;
+How this student builds answers: ${answerApproach(variant)}
+Where an example helps, this student draws it from: ${exampleFocus(variant)}.${briefLine}`;
 }
 
 /**
@@ -90,7 +91,9 @@ async function writeFromAnswers(req: ValidRequest): Promise<string> {
   }
 
   const system = `You rewrite answers so they read as this student's own work.
-For each answer: keep every fact and point, but write it fresh in this student's own words and sentence structure. Do not copy sentences from the original answer. Do not add new points that change the meaning.
+For each answer: keep every required point and fact, but write it fresh in this student's own words and sentence structure. Do not copy sentences from the original answer.
+Other students get copies of the same answers, so every copy must read as separate work.
+Examples rule: wherever the original gives an example, quote, situation, scenario, workplace, person or object, write a NEW one about ${exampleFocus(req.variant)}. It must not repeat the original's example (not the same quote, object, place or situation), and it must be just as correct for the question. Laws, standards, services and terms the question needs stay the same. Do not add points that change the meaning.
 
 ${voice(req)}
 
@@ -100,7 +103,8 @@ Reply with one JSON object only, no prose:
 { "answers": [ { "key": "a1", "answer": "..." } ] }
 Include every key you were given, exactly once. Do not add other keys.`;
 
-  const student = `Student: ${req.details.map((d) => `${d.label}: ${d.value}`).join(", ")}`;
+  const student = `Student: ${req.details.map((d) => `${d.label}: ${d.value}`).join(", ")}
+New examples for this student must be about: ${exampleFocus(req.variant)}.`;
 
   // Small batches written side by side: much faster than one very long reply, and a model
   // that drops an answer only has a few to redo.

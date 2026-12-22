@@ -78,6 +78,30 @@ export function answerApproach(variant: number): string {
   return ANSWER_APPROACHES[Math.abs(variant) % ANSWER_APPROACHES.length];
 }
 
+// Where each copy draws its examples from, so two students (or two units of one student) do not
+// reuse the same example. Kept general so it fits any unit.
+const EXAMPLE_FOCUSES = [
+  "a person on their first day with a new service or worker",
+  "a team meeting, handover or talk with a colleague or supervisor",
+  "support given in the person's own home or out in the community",
+  "a family member, carer or advocate who is involved",
+  "a busy shift with time pressure or several people needing help",
+  "a person from a culturally and linguistically diverse background",
+  "writing records, reports or following a workplace procedure",
+  "a phone call, message or online contact",
+  "an older person living with a health condition",
+  "a younger adult who wants more independence",
+];
+
+export function exampleFocus(variant: number): string {
+  return EXAMPLE_FOCUSES[Math.abs(variant) % EXAMPLE_FOCUSES.length];
+}
+
+/** Variant for one student's copy of one unit: different for every student in a unit and every unit of a student. */
+export function copyVariant(studentIndex: number, unitIndex: number): number {
+  return studentIndex + unitIndex * 3;
+}
+
 export function countryInstructions(country: string): string {
   const known = COUNTRIES.find(
     (c) => c.name.toLowerCase() === country.toLowerCase(),

@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { CourseInfo } from "@/lib/course-types";
 import type { GenerateRequest, StudentField } from "@/lib/types";
-import { DEFAULT_COUNTRY, type EnglishLevel } from "@/lib/writing-style";
+import { copyVariant, DEFAULT_COUNTRY, type EnglishLevel } from "@/lib/writing-style";
 import { downloadDocx, downloadZip, fillsWordFile, loadUploadedFile, safeFileName, type ExportItem, type ExportReport } from "@/lib/export-docx";
 import { SIGNATURE_TOKEN, type Signatures } from "@/lib/markdown";
 import { CheckIcon, DownloadIcon, SpinnerIcon } from "../icons";
@@ -262,6 +262,8 @@ export function WriteWorkspace({ initialCourses, trainers }: { initialCourses: C
             brief: answerBrief,
             level: answerStyle.level,
             country: answerStyle.country,
+            // Each unit is written its own way, so one student's units do not read alike.
+            variant: copyVariant(0, units.indexOf(unit)),
           },
           (partial) => typewriter.setTarget(partial),
         );
@@ -386,7 +388,7 @@ export function WriteWorkspace({ initialCourses, trainers }: { initialCourses: C
       const name = displayName(row.values, rows.indexOf(row));
       return eligible.map((u) => ({
         row: snapshot,
-        // `variant` gives each student a different way of building answers.
+        // `variant` gives each student, and each unit of a student, a different way of building answers and different examples.
         meta: {
           rowId: row.id,
           unitId: u.id,
@@ -394,7 +396,7 @@ export function WriteWorkspace({ initialCourses, trainers }: { initialCourses: C
           unitCode: u.code,
           unitTitle: u.title,
           ...styleFor(row),
-          variant: i,
+          variant: copyVariant(i, units.indexOf(u)),
           reword: filledRows.length > 1,
           signature: fields.filter((f) => isSignatureField(f) && !isOptionalField(f)).map((f) => row.values[f.id]).find(Boolean),
           trainer: ((t) => {
