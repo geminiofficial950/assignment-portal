@@ -2,7 +2,18 @@
 import { connection } from "next/server";
 import { sameOrigin } from "@/lib/api";
 import { isProvider, listModels, PROVIDERS, ProviderError } from "@/lib/ai-providers";
-import { clearModel, keyFor, publicSettings, removeKey, saveKey, selectModel, usageSummary } from "@/lib/ai-settings";
+import {
+  addOpenRouterAccount,
+  clearModel,
+  keyFor,
+  publicSettings,
+  removeKey,
+  removeOpenRouterAccount,
+  saveKey,
+  selectModel,
+  usageSummary,
+  switchOpenRouterAccount,
+} from "@/lib/ai-settings";
 
 const label = (id: string) => PROVIDERS.find((p) => p.id === id)?.label ?? id;
 const forbidden = () => Response.json({ error: "Forbidden" }, { status: 403 });
@@ -25,11 +36,35 @@ export async function GET() {
 
 export async function POST(req: Request) {
   if (!sameOrigin(req)) return forbidden();
-  const b = (await req.json().catch(() => ({}))) as { op?: string; provider?: string; key?: string; model?: string };
+  const b = (await req.json().catch(() => ({}))) as { op?: string; provider?: string; key?: string; model?: string; name?: string; account?: string };
 
   try {
     if (b.op === "default") {
       await clearModel();
+      return Response.json(await publicSettings());
+    }
+
+    // OpenRouter accounts: the .env key stays as it is; extra accounts are saved and switched between.
+    if (b.op === "addAccount") {
+      const key = String(b.key ?? "").trim();
+      const name = String(b.name ?? "").replace(/\s+/g, " ").trim().slice(0, 40);
+      if (key.length < 20 || key.length > 400 || /\s/.test(key)) return Response.json({ error: "That does not look like an API key. Paste the whole key." }, { status: 422 });
+      await listModels("openrouter", key); // proves the key works before it is stored
+      const count = (await publicSettings()).openrouter.accounts.length;
+      await addOpenRouterAccount(name || `Account ${count + 1}`, key);
+      return Response.json(await publicSettings());
+    }
+    if (b.op === "useAccount" || b.op === "removeAccount") {
+      const account = String(b.account ?? "");
+      if (!account || account.length > 64) return Response.json({ error: "Choose an account." }, { status: 400 });
+      if (b.op === "removeAccount") await removeOpenRouterAccount(account);
+      else {
+        try {
+          await switchOpenRouterAccount(account);
+        } catch {
+          return Response.json({ error: "That account is not saved any more. Reload the page." }, { status: 404 });
+        }
+      }
       return Response.json(await publicSettings());
     }
 
