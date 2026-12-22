@@ -14,6 +14,14 @@ export type AssessmentInfo = {
   truncated: boolean;
 };
 
+/** The two guides every unit can have. */
+export const GUIDE_KINDS = ["trainer", "assessment"] as const;
+export type GuideKind = (typeof GUIDE_KINDS)[number];
+export const GUIDE_LABELS: Record<GuideKind, string> = { trainer: "Trainer guide", assessment: "Assessment guide" };
+
+/** A guide uploaded for a unit, as the client sees it (its text is stored separately). */
+export type GuideInfo = { fileName: string; uploadedAt: string; chars: number };
+
 export type UnitInfo = {
   id: string;
   code: string;
@@ -23,6 +31,8 @@ export type UnitInfo = {
   answers: Record<string, string>;
   /** When the answers were last saved (ISO date). */
   answersSavedAt?: string;
+  /** Trainer and assessment guides uploaded for this unit. Answers draw part of their points from them. */
+  guides?: Partial<Record<GuideKind, GuideInfo>>;
 };
 
 export type CourseInfo = {

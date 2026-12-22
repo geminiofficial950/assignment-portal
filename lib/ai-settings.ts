@@ -1,5 +1,6 @@
 // Server-only. The AI choice (provider + model) and the provider keys, stored in MongoDB.
 // Keys are encrypted; only the last 4 characters ever leave the server.
+import { randomUUID } from "node:crypto";
 import { getDb } from "./db";
 import { isProvider, PROVIDERS, type ProviderId, type Usage } from "./ai-providers";
 import { open, seal, type Sealed } from "./secrets";
@@ -7,8 +8,15 @@ import { open, seal, type Sealed } from "./secrets";
 if (typeof window !== "undefined") throw new Error("server only");
 
 type StoredKey = Sealed & { last4: string; savedAt: string };
+/** An extra OpenRouter account's key. The free daily limit counts per account, so several can be kept. */
+type OpenRouterAccount = StoredKey & { id: string; name: string };
+/** "env" = the OPENROUTER_API_KEY from .env; otherwise the id of a saved account. */
+type OpenRouterChoice = "env" | string;
 interface AiSettingsDoc {
   _id: "ai";
+  openrouterAccounts?: OpenRouterAccount[];
+  /** Which OpenRouter key is in use. Unset: the older single saved key if any, else .env. */
+  openrouterActive?: OpenRouterChoice;
   provider?: ProviderId;
   model?: string;
   /** Token limit of the chosen model, when the provider publishes it. */
@@ -31,6 +39,11 @@ const ENV_KEY: Partial<Record<ProviderId, string>> = { openai: "OPENAI_API_KEY",
 /** The usable key for a provider: the saved one first, then .env. Server-side only. */
 export async function keyFor(provider: ProviderId, doc?: AiSettingsDoc): Promise<string | null> {
   const d = doc ?? (await load());
+  if (provider === "openrouter" && d.openrouterActive) {
+    if (d.openrouterActive === "env") return process.env.OPENROUTER_API_KEY || null;
+    const account = d.openrouterAccounts?.find((a) => a.id === d.openrouterActive);
+    if (account) return open(account);
+  }
   const stored = d.keys[provider];
   if (stored) return open(stored);
   const env = ENV_KEY[provider];
@@ -40,12 +53,16 @@ export async function keyFor(provider: ProviderId, doc?: AiSettingsDoc): Promise
 /** What the Settings page may see: never a key, only whether one exists and its last 4 characters. */
 export async function publicSettings() {
   const d = await load();
+  const accounts = d.openrouterAccounts ?? [];
+  const activeAccount = accounts.find((a) => a.id === d.openrouterActive);
+  const envOpenRouter = Boolean(process.env.OPENROUTER_API_KEY);
   return {
     provider: d.provider ?? null,
     model: d.model ?? null,
     updatedAt: d.updatedAt ?? null,
     providers: PROVIDERS.map((p) => {
-      const stored = d.keys[p.id];
+      // OpenRouter: what the chosen account is (a saved account, .env, or the older single saved key).
+      const stored = p.id === "openrouter" && d.openrouterActive === "env" ? undefined : p.id === "openrouter" && activeAccount ? activeAccount : d.keys[p.id];
       const env = ENV_KEY[p.id];
       return {
         ...p,
@@ -54,6 +71,11 @@ export async function publicSettings() {
         savedAt: stored?.savedAt ?? null,
       };
     }),
+    openrouter: {
+      hasEnvKey: envOpenRouter,
+      active: activeAccount ? activeAccount.id : d.openrouterActive === "env" || (!d.keys.openrouter && envOpenRouter) ? "env" : null,
+      accounts: accounts.map((a) => ({ id: a.id, name: a.name, last4: a.last4, savedAt: a.savedAt })),
+    },
   };
 }
 
@@ -69,6 +91,38 @@ export async function removeKey(provider: ProviderId) {
   // Without a key the provider cannot be the active choice any more (unless .env still has one).
   const d = await load();
   if (d.provider === provider && !(await keyFor(provider, d))) await c.updateOne({ _id: "ai" }, { $unset: { provider: "", model: "" } });
+  cached = null;
+}
+
+/** Saves another OpenRouter account's key and switches to it. */
+export async function addOpenRouterAccount(name: string, key: string) {
+  const id = randomUUID();
+  const account: OpenRouterAccount = { id, name, ...seal(key), last4: key.slice(-4), savedAt: new Date().toISOString() };
+  await (await col()).updateOne(
+    { _id: "ai" },
+    { $push: { openrouterAccounts: account }, $set: { openrouterActive: id } },
+    { upsert: true },
+  );
+  cached = null;
+}
+
+/** Switches the OpenRouter key in use: "env" or a saved account's id. */
+export async function switchOpenRouterAccount(choice: OpenRouterChoice) {
+  const d = await load();
+  if (choice === "env" ? !process.env.OPENROUTER_API_KEY : !d.openrouterAccounts?.some((a) => a.id === choice)) {
+    throw new Error("unknown account");
+  }
+  await (await col()).updateOne({ _id: "ai" }, { $set: { openrouterActive: choice } }, { upsert: true });
+  cached = null;
+}
+
+/** Removes a saved OpenRouter account. If it was in use, the .env key is used again. */
+export async function removeOpenRouterAccount(id: string) {
+  const c = await col();
+  const d = await load();
+  const update: Record<string, unknown> = { $pull: { openrouterAccounts: { id } } };
+  if (d.openrouterActive === id) update.$unset = { openrouterActive: "" };
+  await c.updateOne({ _id: "ai" }, update);
   cached = null;
 }
 

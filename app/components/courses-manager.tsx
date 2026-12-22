@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import { MAX_UPLOAD_MB, type CourseInfo, type UnitInfo } from "@/lib/course-types";
+import { GUIDE_KINDS, GUIDE_LABELS, MAX_UPLOAD_MB, type CourseInfo, type GuideKind, type UnitInfo } from "@/lib/course-types";
 import { AlertIcon, ChevronIcon, ClipboardIcon, FileIcon, PlusIcon, SpinnerIcon, UploadIcon, XIcon } from "./icons";
 import { api, btnGhost, btnIcon, btnPrimary, btnPrimarySmall, btnSecondary, card, glassBar, inputBase } from "./ui";
 import { Modal, UnitDetails } from "./unit-modal";
@@ -313,6 +313,8 @@ function CourseUnitsModal({
                     key={unit.id}
                     index={i}
                     unit={unit}
+                    courseId={course.id}
+                    onChange={onChange}
                     progress={uploading[unit.id]}
                     error={errors[unit.id]}
                     onUpload={(file) => upload(unit, file)}
@@ -346,6 +348,8 @@ function CourseUnitsModal({
 function UnitRow({
   index,
   unit,
+  courseId,
+  onChange,
   progress,
   error,
   onUpload,
@@ -354,6 +358,8 @@ function UnitRow({
 }: {
   index: number;
   unit: UnitInfo;
+  courseId: string;
+  onChange: (courses: CourseInfo[]) => void;
   progress?: UploadProgress;
   error?: string;
   onUpload: (file: File) => void;
@@ -403,11 +409,108 @@ function UnitRow({
           {error}
         </p>
       )}
+      <div className="mt-2 flex flex-wrap gap-x-6 gap-y-2 pl-[72px]">
+        {GUIDE_KINDS.map((kind) => (
+          <GuideControl key={kind} courseId={courseId} unit={unit} kind={kind} onChange={onChange} />
+        ))}
+      </div>
     </li>
   );
 }
 
-function UploadLabel({ label, onUpload, quiet }: { label: string; onUpload: (file: File) => void; quiet?: boolean }) {
+/** Upload, replace or remove one of a unit's guides. Answers take about 45% of their points from the guides. */
+function GuideControl({
+  courseId,
+  unit,
+  kind,
+  onChange,
+}: {
+  courseId: string;
+  unit: UnitInfo;
+  kind: GuideKind;
+  onChange: (courses: CourseInfo[]) => void;
+}) {
+  const [progress, setProgress] = useState<UploadProgress | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [removing, setRemoving] = useState(false);
+  const guide = unit.guides?.[kind];
+  const label = GUIDE_LABELS[kind];
+  const url = `/api/courses/${courseId}/units/${unit.id}/guides/${kind}`;
+
+  async function upload(file: File) {
+    if (file.size > MAX_UPLOAD_MB * 1024 * 1024) {
+      setError(`This file is larger than ${MAX_UPLOAD_MB} MB.`);
+      return;
+    }
+    setError(null);
+    setProgress({ percent: 0, label: "Uploading 0%" });
+    try {
+      onChange(await uploadAssessment(url, file, setProgress));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Upload failed.");
+    } finally {
+      setProgress(null);
+    }
+  }
+
+  async function remove() {
+    if (!confirm(`Remove the ${label.toLowerCase()} for ${unit.code}?`)) return;
+    setError(null);
+    setRemoving(true);
+    try {
+      onChange((await api<CoursesResponse>(url, { method: "DELETE" })).courses);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not remove the guide.");
+    } finally {
+      setRemoving(false);
+    }
+  }
+
+  return (
+    <div className="min-w-[240px]">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-[12px] font-semibold text-ink-2">{label}</span>
+        {progress ? (
+          <div className="w-[260px]">
+            <ProgressBar progress={progress} />
+          </div>
+        ) : guide ? (
+          <>
+            <span className="flex max-w-[200px] items-center gap-1.5 truncate text-[12px] text-positive" title={guide.fileName}>
+              <FileIcon width={14} height={14} className="shrink-0" />
+              <span className="truncate">{guide.fileName}</span>
+            </span>
+            <UploadLabel label="Replace" onUpload={upload} quiet ariaLabel={`Replace ${label.toLowerCase()}, ${unit.code}`} />
+            <button type="button" className={btnGhost} onClick={remove} disabled={removing} aria-label={`Remove ${label.toLowerCase()}, ${unit.code}`}>
+              {removing && <SpinnerIcon />}
+              Remove
+            </button>
+          </>
+        ) : (
+          <UploadLabel label="Upload" onUpload={upload} quiet ariaLabel={`Upload ${label.toLowerCase()}, ${unit.code}`} />
+        )}
+      </div>
+      {error && (
+        <p role="alert" className="mt-1 flex items-start gap-2 text-[12px] text-negative">
+          <AlertIcon className="mt-0.5 shrink-0" />
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function UploadLabel({
+  label,
+  onUpload,
+  quiet,
+  ariaLabel,
+}: {
+  label: string;
+  onUpload: (file: File) => void;
+  quiet?: boolean;
+  ariaLabel?: string;
+}) {
   return (
     <label
       className={`${quiet ? btnGhost : btnSecondary} cursor-pointer has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-accent`}
@@ -416,6 +519,7 @@ function UploadLabel({ label, onUpload, quiet }: { label: string; onUpload: (fil
         type="file"
         accept=".pdf,.docx,.txt,.md"
         className="sr-only"
+        aria-label={ariaLabel}
         onChange={(e) => {
           const file = e.target.files?.[0];
           if (file) onUpload(file);

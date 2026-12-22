@@ -13,7 +13,14 @@ type SettingsView = {
   model: string | null;
   updatedAt: string | null;
   providers: ProviderView[];
+  openrouter: OpenRouterView;
   usage?: { rows: UsageRow[]; overall: UsageTotals };
+};
+type OpenRouterView = {
+  hasEnvKey: boolean;
+  /** "env", a saved account's id, or null (an older single saved key is in use, or no key). */
+  active: string | null;
+  accounts: { id: string; name: string; last4: string; savedAt: string }[];
 };
 type Model = { id: string; label: string; free?: boolean; context?: number };
 
@@ -194,8 +201,28 @@ export function SettingsManager() {
 
         {p && (
           <div className="grid items-start gap-4 lg:grid-cols-2">
-            <Section title={`2. ${p.label} API key`} description="Stored encrypted. Only the last 4 characters are ever shown.">
-              {hasKey && !replacing ? (
+            <Section
+              title={p.id === "openrouter" ? "2. OpenRouter accounts" : `2. ${p.label} API key`}
+              description={
+                p.id === "openrouter"
+                  ? "The free daily limit counts per OpenRouter account. Add a key from another account and switch to it when one runs out. Keys are stored encrypted; only the last 4 characters are shown."
+                  : "Stored encrypted. Only the last 4 characters are ever shown."
+              }
+            >
+              {p.id === "openrouter" ? (
+                <OpenRouterAccounts
+                  view={view.openrouter}
+                  busy={busy}
+                  onUse={(account, name) => void run({ op: "useAccount", account }, `Switching to ${name}`, `Now using ${name}.`)}
+                  onRemove={(account, name) =>
+                    confirm(`Remove the OpenRouter account "${name}"?`) &&
+                    void run({ op: "removeAccount", account }, `Removing ${name}`, `${name} removed.`)
+                  }
+                  onAdd={(name, key, done) =>
+                    void run({ op: "addAccount", name, key }, "Checking and saving the OpenRouter key", "Account added and now in use.", done)
+                  }
+                />
+              ) : hasKey && !replacing ? (
                 <div className="space-y-3">
                   <p className="text-[14px]">
                     {p.keySource === "saved" ? (
@@ -336,6 +363,98 @@ export function SettingsManager() {
         <TokenUsage usage={view.usage} />
       </div>
     </main>
+  );
+}
+
+/** OpenRouter keys: the .env key plus any saved accounts, one of them in use. */
+function OpenRouterAccounts({
+  view,
+  busy,
+  onUse,
+  onRemove,
+  onAdd,
+}: {
+  view: OpenRouterView;
+  busy: boolean;
+  onUse: (account: string, name: string) => void;
+  onRemove: (account: string, name: string) => void;
+  onAdd: (name: string, key: string, done: () => void) => void;
+}) {
+  const [name, setName] = useState("");
+  const [key, setKey] = useState("");
+  const rows = [
+    ...(view.hasEnvKey ? [{ id: "env", name: "Main key (.env)", detail: "From the server's .env file", removable: false }] : []),
+    ...view.accounts.map((a) => ({ id: a.id, name: a.name, detail: `Key ending ${a.last4} · added ${when(a.savedAt)}`, removable: true })),
+  ];
+
+  return (
+    <div className="space-y-4">
+      {rows.length === 0 ? (
+        <p className="text-[14px] text-ink-3">No OpenRouter key yet. Add one below.</p>
+      ) : (
+        <ul className="divide-y divide-line overflow-hidden rounded-[14px] border border-line">
+          {rows.map((r) => {
+            const inUse = view.active === r.id;
+            return (
+              <li key={r.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
+                <div className="min-w-[160px] flex-1">
+                  <div className="text-[14px] font-semibold">{r.name}</div>
+                  <div className="text-[12px] text-ink-3">{r.detail}</div>
+                </div>
+                {inUse ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-positive/15 px-2 py-0.5 text-[12px] text-positive">
+                    <CheckIcon width={12} height={12} />
+                    In use
+                  </span>
+                ) : (
+                  <button type="button" className={btnSecondary} disabled={busy} onClick={() => onUse(r.id, r.name)} aria-label={`Use ${r.name}`}>
+                    Use this
+                  </button>
+                )}
+                {r.removable && (
+                  <button type="button" className={`${btnGhost} text-negative`} disabled={busy} onClick={() => onRemove(r.id, r.name)} aria-label={`Remove ${r.name}`}>
+                    Remove
+                  </button>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      <form
+        className="space-y-3 rounded-[14px] border border-line p-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          onAdd(name.trim(), key.trim(), () => {
+            setName("");
+            setKey("");
+          });
+        }}
+      >
+        <p className="text-[14px] font-semibold">Add another account</p>
+        <label className="block">
+          <span className="mb-1 block text-[12px] text-ink-2">Name (to tell accounts apart)</span>
+          <input className={inputBase} value={name} maxLength={40} placeholder="For example: Second account" onChange={(e) => setName(e.target.value)} />
+        </label>
+        <label className="block">
+          <span className="mb-1 block text-[12px] text-ink-2">OpenRouter API key</span>
+          <input
+            type="password"
+            autoComplete="off"
+            spellCheck={false}
+            className={inputBase}
+            value={key}
+            placeholder="Paste the key here"
+            onChange={(e) => setKey(e.target.value)}
+          />
+          <span className="mt-1 block text-[12px] text-ink-3">Checked with OpenRouter before it is saved, then used straight away.</span>
+        </label>
+        <button type="submit" className={btnPrimary} disabled={busy || key.trim().length < 20}>
+          Add and use
+        </button>
+      </form>
+    </div>
   );
 }
 
