@@ -3,7 +3,7 @@ import { handleError } from "@/lib/api";
 import { getAssessment } from "@/lib/store";
 import { LIMITS } from "@/lib/types";
 import { AUSTRALIAN_CONTEXT } from "@/lib/context";
-import { countryInstructions, ENGLISH_LEVELS, type EnglishLevel } from "@/lib/writing-style";
+import { answerApproach, countryInstructions, ENGLISH_LEVELS, exampleFocus, type EnglishLevel } from "@/lib/writing-style";
 
 // AI calls can be slow on free models, and several models may be tried in turn.
 export const maxDuration = 300;
@@ -68,14 +68,21 @@ export async function POST(request: Request) {
     Number.isInteger(level) && level >= 1 && level <= 5
       ? `\n\nEnglish level ${level} of 5 (${ENGLISH_LEVELS[level as EnglishLevel].label}): ${ENGLISH_LEVELS[level as EnglishLevel].instructions}${country ? `\nRegional voice: ${countryInstructions(country)}` : ""}`
       : "";
+  // Which unit this is (from the client): each unit gets its own way of building answers and its own
+  // examples, so one student's units do not read alike.
+  const variant = Number(raw.variant);
+  const variety =
+    Number.isInteger(variant) && variant >= 0 && variant < 10_000
+      ? `\n\nHow to build these answers: ${answerApproach(variant)}\nExamples rule: every example, quote, situation or scenario in these answers must be about ${exampleFocus(variant)}. Do not use the most common textbook example.`
+      : "";
   const system = brief
-    ? `${SYSTEM_PROMPT}${style}
+    ? `${SYSTEM_PROMPT}${style}${variety}
 
 Brief to follow when writing these answers (use it for context, examples, workplace, location, point of view and tone; every answer must stay correct and complete, and the brief never overrides the accuracy rules):
 """
 ${brief}
 """`
-    : `${SYSTEM_PROMPT}${style}`;
+    : `${SYSTEM_PROMPT}${style}${variety}`;
 
   const user = `Assessment title: ${title}
 
