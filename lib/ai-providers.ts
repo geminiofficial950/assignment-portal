@@ -15,7 +15,7 @@ export const isProvider = (v: unknown): v is ProviderId => PROVIDERS.some((p) =>
 export type ModelInfo = { id: string; label: string; free?: boolean; context?: number };
 /** Tokens counted by the provider for one request. */
 export type Usage = { input: number; output: number };
-export type Prompt = { system: string; user: string; temperature: number; maxTokens: number };
+export type Prompt = { system: string; user: string; temperature: number; maxTokens: number; signal?: AbortSignal };
 export type Reply = ({ ok: true; text: string } | { ok: false; error: string; retry: boolean }) & { usage?: Usage };
 
 export class ProviderError extends Error {
@@ -124,9 +124,13 @@ export function parseGemini(data: unknown): Reply {
   return text.trim() ? { ok: true, text, usage } : { ok: false, error: "empty response", retry: false, usage };
 }
 
-async function post(url: string, headers: Record<string, string>, body: unknown): Promise<{ status: number; data: unknown }> {
-  const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body), signal: AbortSignal.timeout(TIMEOUT) });
-  return { status: res.status, data: await res.json().catch(() => ({})) };
+async function post(url: string, headers: Record<string, string>, body: unknown, cancel?: AbortSignal): Promise<{ status: number; data: unknown }> {
+  const timeout = AbortSignal.timeout(TIMEOUT);
+  const signal = cancel ? AbortSignal.any([timeout, cancel]) : timeout;
+  const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body), signal });
+  const data = await res.json().catch(() => ({}));
+  cancel?.throwIfAborted();
+  return { status: res.status, data };
 }
 
 const httpFail = (status: number): Reply => ({
@@ -139,15 +143,15 @@ const httpFail = (status: number): Reply => ({
 export async function generate(provider: ProviderId, key: string, model: string, p: Prompt): Promise<Reply> {
   if (provider === "openai") {
     const base = { model, messages: [{ role: "system", content: p.system }, { role: "user", content: p.user }], max_completion_tokens: p.maxTokens };
-    let r = await post("https://api.openai.com/v1/chat/completions", { Authorization: `Bearer ${key}` }, { ...base, temperature: p.temperature });
+    let r = await post("https://api.openai.com/v1/chat/completions", { Authorization: `Bearer ${key}` }, { ...base, temperature: p.temperature }, p.signal);
     // Reasoning models (o-series, GPT-5) only accept the default temperature: retry without it.
-    if (r.status === 400 && /temperature/i.test(JSON.stringify(r.data))) r = await post("https://api.openai.com/v1/chat/completions", { Authorization: `Bearer ${key}` }, base);
+    if (r.status === 400 && /temperature/i.test(JSON.stringify(r.data))) r = await post("https://api.openai.com/v1/chat/completions", { Authorization: `Bearer ${key}` }, base, p.signal);
     return r.status === 200 ? parseChatCompletion(r.data) : httpFail(r.status);
   }
   if (provider === "anthropic") {
     const r = await post("https://api.anthropic.com/v1/messages", { "x-api-key": key, "anthropic-version": "2023-06-01" }, {
       model, max_tokens: p.maxTokens, temperature: p.temperature, system: p.system, messages: [{ role: "user", content: p.user }],
-    });
+    }, p.signal);
     return r.status === 200 ? parseAnthropic(r.data) : httpFail(r.status);
   }
   if (provider === "gemini") {
@@ -155,7 +159,7 @@ export async function generate(provider: ProviderId, key: string, model: string,
       systemInstruction: { parts: [{ text: p.system }] },
       contents: [{ role: "user", parts: [{ text: p.user }] }],
       generationConfig: { temperature: p.temperature, maxOutputTokens: p.maxTokens },
-    });
+    }, p.signal);
     return r.status === 200 ? parseGemini(r.data) : httpFail(r.status);
   }
   const r = await post("https://openrouter.ai/api/v1/chat/completions", { Authorization: `Bearer ${key}`, "X-Title": "Assessment writer" }, {
@@ -163,6 +167,6 @@ export async function generate(provider: ProviderId, key: string, model: string,
     // Reasoning models spend tokens thinking; keep it short and out of the reply.
     reasoning: { effort: "low", exclude: true },
     messages: [{ role: "system", content: p.system }, { role: "user", content: p.user }],
-  });
+  }, p.signal);
   return r.status === 200 ? parseChatCompletion(r.data) : httpFail(r.status);
 }

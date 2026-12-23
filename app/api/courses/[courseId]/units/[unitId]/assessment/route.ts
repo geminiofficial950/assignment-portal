@@ -1,7 +1,6 @@
-import { handleError, jsonError, readJson } from "@/lib/api";
+import { eventStream, handleError, jsonError, readJson } from "@/lib/api";
 import { checkUploadId, takeUpload } from "@/lib/uploads";
 import { LIMITS } from "@/lib/types";
-import { OpenRouterError } from "@/lib/openrouter";
 import { scanAssessment } from "@/lib/scan";
 import {
   assertUnitExists,
@@ -31,6 +30,7 @@ const CONTENT_TYPES: Record<string, string> = {
  * The response is a stream of JSON lines, so the page can show progress while it works:
  *   {"stage":"reading"}  {"stage":"scanning","chars":…,"attempt":1}  {"stage":"saving"}
  * and finally {"done":true,"courses":[…]} or {"error":"…"}.
+ * Closing the request cancels it: the AI is stopped and the old assessment and answers stay.
  * Problems found before the work starts (no file, unknown unit) come back as a normal JSON error.
  */
 export async function POST(request: Request, ctx: Ctx) {
@@ -55,64 +55,45 @@ export async function POST(request: Request, ctx: Ctx) {
     return handleError(err, "Could not upload the assessment.");
   }
 
-  const encoder = new TextEncoder();
-  const stream = new ReadableStream<Uint8Array>({
-    async start(controller) {
-      const send = (event: object) => controller.enqueue(encoder.encode(JSON.stringify(event) + "\n"));
-      try {
-        const scan = await scanAssessment(file, send);
-        send({ stage: "saving" });
+  return eventStream(request, "Could not upload the assessment.", async (send, signal) => {
+    const scan = await scanAssessment(file, send, signal);
+    signal.throwIfAborted(); // a cancelled upload must not replace what is there
+    send({ stage: "saving" });
 
-        const ext = file.name.toLowerCase().split(".").pop() ?? "";
-        const storedFile = await saveFile(
-          file.name.slice(0, 200),
-          Buffer.from(await file.arrayBuffer()),
-          CONTENT_TYPES[ext] ?? "application/octet-stream",
-        );
+    const ext = file.name.toLowerCase().split(".").pop() ?? "";
+    const storedFile = await saveFile(
+      file.name.slice(0, 200),
+      Buffer.from(await file.arrayBuffer()),
+      CONTENT_TYPES[ext] ?? "application/octet-stream",
+    );
 
-        let oldFile: string | undefined;
-        try {
-          oldFile = await updateCourse(courseId, (course) => {
-            const unit = findUnit(course, unitId);
-            const previous = unit.assessment?.storedFile;
-            unit.assessment = {
-              fileName: file.name.slice(0, 200),
-              uploadedAt: new Date().toISOString(),
-              title: scan.title,
-              summary: scan.summary,
-              fields: scan.fields,
-              questions: scan.questions,
-              chars: scan.documentText.length,
-              truncated: scan.truncated,
-              documentText: scan.documentText,
-              storedFile,
-            };
-            unit.answers = {}; // question ids belong to the old scan
-            return previous;
-          });
-        } catch (err) {
-          await deleteFiles([storedFile]); // don't leave an orphaned file behind
-          throw err;
-        }
-        await deleteFiles([oldFile]);
+    let oldFile: string | undefined;
+    try {
+      oldFile = await updateCourse(courseId, (course) => {
+        const unit = findUnit(course, unitId);
+        const previous = unit.assessment?.storedFile;
+        unit.assessment = {
+          fileName: file.name.slice(0, 200),
+          uploadedAt: new Date().toISOString(),
+          title: scan.title,
+          summary: scan.summary,
+          fields: scan.fields,
+          questions: scan.questions,
+          chars: scan.documentText.length,
+          truncated: scan.truncated,
+          documentText: scan.documentText,
+          storedFile,
+        };
+        unit.answers = {}; // question ids belong to the old scan
+        return previous;
+      });
+    } catch (err) {
+      await deleteFiles([storedFile]); // don't leave an orphaned file behind
+      throw err;
+    }
+    await deleteFiles([oldFile]);
 
-        send({ done: true, courses: await listCourses() });
-      } catch (err) {
-        const known = err instanceof StoreError || err instanceof OpenRouterError;
-        if (!known) console.error("Could not upload the assessment.", err);
-        send({ error: known ? err.message : "Could not upload the assessment." });
-      } finally {
-        controller.close();
-      }
-    },
-  });
-
-  return new Response(stream, {
-    headers: {
-      "Content-Type": "application/x-ndjson; charset=utf-8",
-      "Cache-Control": "no-store",
-      "X-Accel-Buffering": "no", // don't let proxies hold the lines back
-    },
+    send({ done: true, courses: await listCourses() });
   });
 }
 

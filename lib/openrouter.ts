@@ -31,6 +31,8 @@ type ChatOptions<T> = {
   parse?: (text: string) => T;
   /** Called before each model is tried (1 for the first), e.g. to show progress. */
   onAttempt?: (model: string, attempt: number) => void;
+  /** Cancels the call: the request to the AI is dropped and no other model is tried. Throws the signal's reason. */
+  signal?: AbortSignal;
 };
 
 // Shared by every request on this server: the model that answered last is tried first,
@@ -188,6 +190,7 @@ export async function chatStream<T = string>(
   for (const model of order) {
     // Problems with the key or account (bad key, no credits) are the same for every model, so stop early.
     if (attempts >= MAX_ATTEMPTS || failures.some(isAccountProblem)) break;
+    options.signal?.throwIfAborted();
     attempts++;
     options.onAttempt?.(model, attempts);
     if (shown) {
@@ -216,6 +219,7 @@ export async function chatStream<T = string>(
       lastGood = model;
       return value;
     } catch (err) {
+      options.signal?.throwIfAborted(); // cancelled, so the model did not fail
       const failure: Failure = {
         status: err instanceof OpenRouterError ? err.status : 0,
         message: err instanceof Error ? err.message : String(err),
@@ -239,7 +243,7 @@ async function streamModel(
   apiKey: string,
   model: string,
   messages: ChatMessage[],
-  options: { temperature?: number; maxTokens?: number },
+  options: { temperature?: number; maxTokens?: number; signal?: AbortSignal },
   onDelta: (text: string) => void,
   onUsage: (usage: Usage) => void,
 ): Promise<string> {
@@ -258,7 +262,7 @@ async function streamOnce(
   apiKey: string,
   model: string,
   messages: ChatMessage[],
-  options: { temperature?: number; maxTokens?: number },
+  options: { temperature?: number; maxTokens?: number; signal?: AbortSignal },
   reasoning: { enabled: false } | { effort: "low" },
   onDelta: (text: string) => void,
   onUsage: (usage: Usage) => void,
@@ -274,7 +278,7 @@ async function streamOnce(
       controller.abort();
     }, STALL_TIMEOUT_MS);
   };
-  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(ATTEMPT_TIMEOUT_MS)]);
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(ATTEMPT_TIMEOUT_MS), ...(options.signal ? [options.signal] : [])]);
   const timeoutError = () => new OpenRouterError(stalled ? "stopped sending" : "timed out", 408);
   const isAbort = (err: unknown) => err instanceof DOMException && (err.name === "TimeoutError" || err.name === "AbortError");
 
@@ -371,14 +375,17 @@ async function viaProvider<T>(
     user: messages.filter((m) => m.role === "user").map((m) => m.content).join("\n\n"),
     temperature: options.temperature ?? 0.7,
     maxTokens: options.maxTokens ?? 8000,
+    signal: options.signal,
   };
   const failures: Failure[] = [];
   for (let attempt = 1; attempt <= 2; attempt++) {
+    options.signal?.throwIfAborted();
     options.onAttempt?.(ai.model, attempt);
     let reply: Awaited<ReturnType<typeof generate>>;
     try {
       reply = await generate(ai.provider, ai.key, ai.model, prompt);
     } catch (err) {
+      options.signal?.throwIfAborted();
       const timedOut = err instanceof DOMException && err.name === "TimeoutError";
       failures.push({ status: timedOut ? 408 : 0, message: timedOut ? "timed out" : `could not reach ${name}` });
       continue;

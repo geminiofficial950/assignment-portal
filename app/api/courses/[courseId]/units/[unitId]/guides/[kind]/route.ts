@@ -1,4 +1,4 @@
-import { handleError, jsonError, readJson } from "@/lib/api";
+import { eventStream, handleError, jsonError, readJson } from "@/lib/api";
 import { GUIDE_KINDS, GUIDE_LABELS, MAX_UPLOAD_MB, type GuideKind } from "@/lib/course-types";
 import { detectKind, extractDocumentText, MAX_UPLOAD_BYTES } from "@/lib/extract";
 import { deleteGuides, MAX_GUIDE_CHARS, saveGuide } from "@/lib/guides";
@@ -20,6 +20,7 @@ function guideKind(value: string): GuideKind {
  * Same request forms as the assessment upload: a form with the file, or { uploadId, parts, fileName }
  * for a file sent in parts to /api/uploads (Vercel refuses bodies over 4.5 MB).
  * The response is JSON lines: {"stage":"reading"} {"stage":"saving"} then {"done":true,"courses":[…]} or {"error":"…"}.
+ * Closing the request cancels it, and the old guide stays.
  */
 export async function POST(request: Request, ctx: Ctx) {
   let courseId: string, unitId: string, kind: GuideKind, file: File;
@@ -47,42 +48,28 @@ export async function POST(request: Request, ctx: Ctx) {
   }
 
   const label = GUIDE_LABELS[kind];
-  const encoder = new TextEncoder();
-  const stream = new ReadableStream<Uint8Array>({
-    async start(controller) {
-      const send = (event: object) => controller.enqueue(encoder.encode(JSON.stringify(event) + "\n"));
-      try {
-        send({ stage: "reading" });
-        let text: string;
-        try {
-          text = await extractDocumentText(file, detectKind(file.name)!);
-        } catch {
-          throw new StoreError(`Could not read this ${label.toLowerCase()}. Save it again as DOCX or PDF and upload it.`, 400);
-        }
-        if (text.length < 20) {
-          throw new StoreError(`No text could be read from this ${label.toLowerCase()}. If it is scanned pages, save it with text (not images).`, 400);
-        }
-        send({ stage: "saving" });
-        await saveGuide(courseId, unitId, kind, text);
-        await updateCourse(courseId, (course) => {
-          const unit = findUnit(course, unitId);
-          unit.guides = {
-            ...unit.guides,
-            [kind]: { fileName: file.name.slice(0, 200), uploadedAt: new Date().toISOString(), chars: Math.min(text.length, MAX_GUIDE_CHARS) },
-          };
-        });
-        send({ done: true, courses: await listCourses() });
-      } catch (err) {
-        if (!(err instanceof StoreError)) console.error("Could not upload the guide.", err);
-        send({ error: err instanceof StoreError ? err.message : "Could not upload the guide." });
-      } finally {
-        controller.close();
-      }
-    },
-  });
-
-  return new Response(stream, {
-    headers: { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store", "X-Accel-Buffering": "no" },
+  return eventStream(request, "Could not upload the guide.", async (send, signal) => {
+    send({ stage: "reading" });
+    let text: string;
+    try {
+      text = await extractDocumentText(file, detectKind(file.name)!);
+    } catch {
+      throw new StoreError(`Could not read this ${label.toLowerCase()}. Save it again as DOCX or PDF and upload it.`, 400);
+    }
+    if (text.length < 20) {
+      throw new StoreError(`No text could be read from this ${label.toLowerCase()}. If it is scanned pages, save it with text (not images).`, 400);
+    }
+    signal.throwIfAborted(); // a cancelled upload must not replace what is there
+    send({ stage: "saving" });
+    await saveGuide(courseId, unitId, kind, text);
+    await updateCourse(courseId, (course) => {
+      const unit = findUnit(course, unitId);
+      unit.guides = {
+        ...unit.guides,
+        [kind]: { fileName: file.name.slice(0, 200), uploadedAt: new Date().toISOString(), chars: Math.min(text.length, MAX_GUIDE_CHARS) },
+      };
+    });
+    send({ done: true, courses: await listCourses() });
   });
 }
 
