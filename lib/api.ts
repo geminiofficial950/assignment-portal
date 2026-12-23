@@ -50,3 +50,50 @@ export function sameOrigin(request: Request): boolean {
     return false;
   }
 }
+
+/**
+ * Answers with a stream of JSON lines, so the page can show progress while `work` runs. Errors become {"error":"…"}.
+ * When the page cancels (closes the request), `signal` is aborted: `work` passes it to slow or paid calls,
+ * and calls signal.throwIfAborted() before it saves anything.
+ */
+export function eventStream(
+  request: Request,
+  fallback: string,
+  work: (send: (event: object) => void, signal: AbortSignal) => Promise<void>,
+): Response {
+  const left = new AbortController();
+  const signal = AbortSignal.any([request.signal, left.signal]);
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const send = (event: object) => {
+        if (!signal.aborted) controller.enqueue(encoder.encode(JSON.stringify(event) + "\n"));
+      };
+      try {
+        signal.throwIfAborted();
+        await work(send, signal);
+      } catch (err) {
+        if (signal.aborted && err === signal.reason) return; // cancelled, not a failure
+        const known = err instanceof StoreError || err instanceof OpenRouterError;
+        if (!known) console.error(fallback, err);
+        send({ error: known ? err.message : fallback });
+      } finally {
+        try {
+          controller.close();
+        } catch {
+          // the page already closed the stream
+        }
+      }
+    },
+    cancel() {
+      left.abort();
+    },
+  });
+  return new Response(stream, {
+    headers: {
+      "Content-Type": "application/x-ndjson; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Accel-Buffering": "no", // don't let proxies hold the lines back
+    },
+  });
+}

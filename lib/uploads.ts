@@ -54,6 +54,11 @@ export async function savePart(uploadId: string, index: number, bytes: Buffer) {
   );
 }
 
+/** Removes the parts of an upload that was cancelled. */
+export async function dropUpload(uploadId: string) {
+  await (await parts()).deleteMany({ uploadId });
+}
+
 /** Joins the parts of an upload (0..total-1) into one file and removes them. */
 export async function takeUpload(uploadId: string, total: number, fileName: string): Promise<File> {
   if (!Number.isInteger(total) || total < 1 || total > MAX_PARTS) throw new StoreError("The upload is not valid.", 400);

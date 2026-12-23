@@ -1,11 +1,11 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import { GUIDE_KINDS, GUIDE_LABELS, MAX_UPLOAD_MB, type CourseInfo, type GuideKind, type UnitInfo } from "@/lib/course-types";
+import { GUIDE_KINDS, GUIDE_LABELS, type CourseInfo, type GuideKind, type UnitInfo } from "@/lib/course-types";
 import { AlertIcon, ChevronIcon, ClipboardIcon, FileIcon, PlusIcon, SpinnerIcon, UploadIcon, XIcon } from "./icons";
 import { api, btnGhost, btnIcon, btnPrimary, btnPrimarySmall, btnSecondary, card, glassBar, inputBase } from "./ui";
 import { Modal, UnitDetails } from "./unit-modal";
-import { ProgressBar, uploadAssessment, type UploadProgress } from "./upload-progress";
+import { UploadCancelled, UploadStatus, useUpload } from "./upload-progress";
 
 type CoursesResponse = { courses: CourseInfo[]; id?: string };
 
@@ -218,44 +218,11 @@ function CourseUnitsModal({
   onChange: (courses: CourseInfo[]) => void;
   onClose: () => void;
 }) {
-  // Upload progress per unit id; a unit is uploading while it has an entry here.
-  const [uploading, setUploading] = useState<Record<string, UploadProgress>>({});
-  const [errors, setErrors] = useState<Record<string, string>>({});
   const [listError, setListError] = useState<string | null>(null);
   const [detailId, setDetailId] = useState<string | null>(null);
   const detail = course.units.find((u) => u.id === detailId);
   const detailIndex = course.units.findIndex((u) => u.id === detailId);
   const ready = course.units.filter((u) => u.assessment).length;
-
-  const setUnitError = (unitId: string, message: string | null) =>
-    setErrors((prev) => {
-      const next = { ...prev };
-      if (message) next[unitId] = message;
-      else delete next[unitId];
-      return next;
-    });
-
-  async function upload(unit: UnitInfo, file: File) {
-    if (file.size > MAX_UPLOAD_MB * 1024 * 1024) {
-      setUnitError(unit.id, `This file is larger than ${MAX_UPLOAD_MB} MB. Save it without images or as a smaller PDF, then upload it again.`);
-      return;
-    }
-    setUnitError(unit.id, null);
-    try {
-      const courses = await uploadAssessment(`/api/courses/${course.id}/units/${unit.id}/assessment`, file, (p) =>
-        setUploading((prev) => ({ ...prev, [unit.id]: p })),
-      );
-      onChange(courses);
-    } catch (err) {
-      setUnitError(unit.id, err instanceof Error ? err.message : "Upload failed.");
-    } finally {
-      setUploading((prev) => {
-        const next = { ...prev };
-        delete next[unit.id];
-        return next;
-      });
-    }
-  }
 
   async function run(action: () => Promise<CoursesResponse>) {
     setListError(null);
@@ -281,9 +248,6 @@ function CourseUnitsModal({
           <UnitDetails
             course={course}
             unit={detail}
-            progress={uploading[detail.id]}
-            error={errors[detail.id]}
-            onUpload={(file) => upload(detail, file)}
             onSaved={onChange}
           />
         </div>
@@ -315,9 +279,6 @@ function CourseUnitsModal({
                     unit={unit}
                     courseId={course.id}
                     onChange={onChange}
-                    progress={uploading[unit.id]}
-                    error={errors[unit.id]}
-                    onUpload={(file) => upload(unit, file)}
                     onView={() => setDetailId(unit.id)}
                     onDelete={() => {
                       if (confirm(`Delete Unit ${i + 1} (${unit.code})?`)) {
@@ -350,9 +311,6 @@ function UnitRow({
   unit,
   courseId,
   onChange,
-  progress,
-  error,
-  onUpload,
   onView,
   onDelete,
 }: {
@@ -360,13 +318,11 @@ function UnitRow({
   unit: UnitInfo;
   courseId: string;
   onChange: (courses: CourseInfo[]) => void;
-  progress?: UploadProgress;
-  error?: string;
-  onUpload: (file: File) => void;
   onView: () => void;
   onDelete: () => void;
 }) {
   const a = unit.assessment;
+  const { progress, error, cancelled, start, cancel } = useUpload(`/api/courses/${courseId}/units/${unit.id}/assessment`, onChange);
 
   return (
     <li className="px-4 py-3">
@@ -381,8 +337,8 @@ function UnitRow({
 
         <div className="flex items-center gap-2">
           {progress ? (
-            <div className="w-[300px]">
-              <ProgressBar progress={progress} />
+            <div className="w-[330px]">
+              <UploadStatus progress={progress} what={`assessment, ${unit.code}`} onCancel={cancel} />
             </div>
           ) : a ? (
             <>
@@ -390,10 +346,10 @@ function UnitRow({
                 <FileIcon width={14} height={14} />
                 {a.questions.length} questions
               </span>
-              <UploadLabel label="Replace" onUpload={onUpload} quiet />
+              <UploadLabel label="Replace" onUpload={start} quiet />
             </>
           ) : (
-            <UploadLabel label="Upload" onUpload={onUpload} />
+            <UploadLabel label="Upload" onUpload={start} />
           )}
           <button type="button" className={btnGhost} onClick={onView}>
             Details
@@ -409,6 +365,7 @@ function UnitRow({
           {error}
         </p>
       )}
+      {cancelled && <UploadCancelled className="mt-2 pl-[72px]" />}
       <div className="mt-2 flex flex-wrap gap-x-6 gap-y-2 pl-[72px]">
         {GUIDE_KINDS.map((kind) => (
           <GuideControl key={kind} courseId={courseId} unit={unit} kind={kind} onChange={onChange} />
@@ -430,37 +387,22 @@ function GuideControl({
   kind: GuideKind;
   onChange: (courses: CourseInfo[]) => void;
 }) {
-  const [progress, setProgress] = useState<UploadProgress | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [removeError, setRemoveError] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);
   const guide = unit.guides?.[kind];
   const label = GUIDE_LABELS[kind];
   const url = `/api/courses/${courseId}/units/${unit.id}/guides/${kind}`;
-
-  async function upload(file: File) {
-    if (file.size > MAX_UPLOAD_MB * 1024 * 1024) {
-      setError(`This file is larger than ${MAX_UPLOAD_MB} MB.`);
-      return;
-    }
-    setError(null);
-    setProgress({ percent: 0, label: "Uploading 0%" });
-    try {
-      onChange(await uploadAssessment(url, file, setProgress));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Upload failed.");
-    } finally {
-      setProgress(null);
-    }
-  }
+  const { progress, error: uploadError, cancelled, start, cancel } = useUpload(url, onChange);
+  const error = uploadError ?? removeError;
 
   async function remove() {
     if (!confirm(`Remove the ${label.toLowerCase()} for ${unit.code}?`)) return;
-    setError(null);
+    setRemoveError(null);
     setRemoving(true);
     try {
       onChange((await api<CoursesResponse>(url, { method: "DELETE" })).courses);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not remove the guide.");
+      setRemoveError(err instanceof Error ? err.message : "Could not remove the guide.");
     } finally {
       setRemoving(false);
     }
@@ -471,8 +413,8 @@ function GuideControl({
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-[12px] font-semibold text-ink-2">{label}</span>
         {progress ? (
-          <div className="w-[260px]">
-            <ProgressBar progress={progress} />
+          <div className="w-[330px]">
+            <UploadStatus progress={progress} what={`${label.toLowerCase()}, ${unit.code}`} onCancel={cancel} />
           </div>
         ) : guide ? (
           <>
@@ -480,16 +422,17 @@ function GuideControl({
               <FileIcon width={14} height={14} className="shrink-0" />
               <span className="truncate">{guide.fileName}</span>
             </span>
-            <UploadLabel label="Replace" onUpload={upload} quiet ariaLabel={`Replace ${label.toLowerCase()}, ${unit.code}`} />
+            <UploadLabel label="Replace" onUpload={start} quiet ariaLabel={`Replace ${label.toLowerCase()}, ${unit.code}`} />
             <button type="button" className={btnGhost} onClick={remove} disabled={removing} aria-label={`Remove ${label.toLowerCase()}, ${unit.code}`}>
               {removing && <SpinnerIcon />}
               Remove
             </button>
           </>
         ) : (
-          <UploadLabel label="Upload" onUpload={upload} quiet ariaLabel={`Upload ${label.toLowerCase()}, ${unit.code}`} />
+          <UploadLabel label="Upload" onUpload={start} quiet ariaLabel={`Upload ${label.toLowerCase()}, ${unit.code}`} />
         )}
       </div>
+      {cancelled && <UploadCancelled className="mt-1" />}
       {error && (
         <p role="alert" className="mt-1 flex items-start gap-2 text-[12px] text-negative">
           <AlertIcon className="mt-0.5 shrink-0" />

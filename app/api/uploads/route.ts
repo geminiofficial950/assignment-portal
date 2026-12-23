@@ -1,6 +1,6 @@
 import { handleError, jsonError, sameOrigin } from "@/lib/api";
 import { UPLOAD_PART_BYTES } from "@/lib/course-types";
-import { checkPartIndex, checkUploadId, MAX_PARTS, savePart } from "@/lib/uploads";
+import { checkPartIndex, checkUploadId, dropUpload, MAX_PARTS, savePart } from "@/lib/uploads";
 
 /**
  * Receives one part of a large file: PUT /api/uploads?id=<uuid>&index=<n> with the raw bytes as the body.
@@ -18,5 +18,16 @@ export async function PUT(request: Request) {
     return Response.json({ ok: true });
   } catch (err) {
     return handleError(err, "Could not upload the file.");
+  }
+}
+
+/** Removes the parts of a cancelled upload: DELETE /api/uploads?id=<uuid>. */
+export async function DELETE(request: Request) {
+  try {
+    if (!sameOrigin(request)) return jsonError("You don't have access to this.", 403);
+    await dropUpload(checkUploadId(new URL(request.url).searchParams.get("id")));
+    return Response.json({ ok: true });
+  } catch (err) {
+    return handleError(err, "Could not cancel the upload.");
   }
 }

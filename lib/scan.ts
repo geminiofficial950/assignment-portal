@@ -88,7 +88,7 @@ export type ScanProgress =
   | { stage: "scanning"; chars: number; attempt: number };
 
 /** Checks the file, extracts its text and scans it. Throws OpenRouterError with a user-facing message. */
-export async function scanAssessment(file: File, onProgress?: (p: ScanProgress) => void): Promise<ScanResult> {
+export async function scanAssessment(file: File, onProgress?: (p: ScanProgress) => void, signal?: AbortSignal): Promise<ScanResult> {
   if (file.size === 0) throw new OpenRouterError("The file is empty.", 400);
   if (file.size > MAX_UPLOAD_BYTES) throw new OpenRouterError(`The file is larger than ${MAX_UPLOAD_MB} MB. Save it without images or as a smaller PDF, then try again.`, 413);
   const kind = detectKind(file.name);
@@ -111,6 +111,7 @@ export async function scanAssessment(file: File, onProgress?: (p: ScanProgress) 
     );
   }
 
+  signal?.throwIfAborted(); // cancelled while the file was read: no AI call is made
   const truncated = text.length > MAX_DOCUMENT_CHARS;
   const documentText = truncated ? text.slice(0, MAX_DOCUMENT_CHARS) : text;
   const onAttempt = (_model: string, attempt: number) =>
@@ -129,9 +130,9 @@ export async function scanAssessment(file: File, onProgress?: (p: ScanProgress) 
             { role: "system", content: QUESTIONS_PROMPT },
             { role: "user", content: `Document:\n"""\n${documentText}\n"""` },
           ],
-          { temperature: 0, maxTokens: 12000, parse: parseJsonObject, onAttempt },
+          { temperature: 0, maxTokens: 12000, parse: parseJsonObject, onAttempt, signal },
         ),
-    scanFields(documentText, onAttempt),
+    scanFields(documentText, onAttempt, signal),
   ]);
 
   return {
@@ -185,7 +186,7 @@ type RawField = {
 
 const KINDS: FieldKind[] = ["text", "long", "list", "bullets", "date", "time", "check", "choice"];
 
-async function scanFields(documentText: string, onAttempt: (model: string, attempt: number) => void): Promise<StudentField[]> {
+async function scanFields(documentText: string, onAttempt: (model: string, attempt: number) => void, signal?: AbortSignal): Promise<StudentField[]> {
   const lines = documentText.split("\n");
   const candidates = blankCandidates(lines);
 
@@ -199,7 +200,7 @@ async function scanFields(documentText: string, onAttempt: (model: string, attem
         }`,
       },
     ],
-    { temperature: 0, maxTokens: 10000, parse: parseJsonObject, onAttempt },
+    { temperature: 0, maxTokens: 10000, parse: parseJsonObject, onAttempt, signal },
   );
   const raw = readRawFields(first.fields, lines.length);
   const skipped = readLines(first.skipped);
@@ -216,11 +217,12 @@ async function scanFields(documentText: string, onAttempt: (model: string, attem
           { role: "system", content: SECOND_PASS_PROMPT },
           { role: "user", content: blocks.join("\n\n") },
         ],
-        { temperature: 0, maxTokens: 6000, parse: parseJsonObject, onAttempt },
+        { temperature: 0, maxTokens: 6000, parse: parseJsonObject, onAttempt, signal },
       );
       const missedSet = new Set(missed);
       raw.push(...readRawFields(second.fields, lines.length).filter((f) => missedSet.has(f.line)));
     } catch (err) {
+      signal?.throwIfAborted();
       // The first pass is still useful; the details can also be added by hand in the unit's Details.
       console.error("[scan] second pass for missed fields failed", err instanceof Error ? err.message : err);
     }

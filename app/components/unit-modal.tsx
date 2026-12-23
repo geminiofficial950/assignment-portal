@@ -6,7 +6,7 @@ import { AlertIcon, FileIcon, InfoIcon, SpinnerIcon, UploadIcon, XIcon } from ".
 import { isTrainerField } from "@/lib/trainer-types";
 import { isMainStudentField } from "@/lib/fields";
 import type { FieldOwner, StudentField } from "@/lib/types";
-import { ProgressBar, type UploadProgress } from "./upload-progress";
+import { UploadCancelled, UploadStatus, useUpload } from "./upload-progress";
 import { api, btnIcon, btnPrimary, btnSecondary, inputBase } from "./ui";
 
 /** A modal popup. Opens on mount; Esc, the close button or a click outside closes it. */
@@ -78,19 +78,14 @@ export function Modal({
 export function UnitDetails({
   course,
   unit,
-  progress,
-  error,
-  onUpload,
   onSaved,
 }: {
   course: CourseInfo;
   unit: UnitInfo;
-  progress?: UploadProgress;
-  error?: string;
-  onUpload: (file: File) => void;
   onSaved: (courses: CourseInfo[]) => void;
 }) {
   const a = unit.assessment;
+  const { progress, error, cancelled, start, cancel } = useUpload(`/api/courses/${course.id}/units/${unit.id}/assessment`, onSaved);
 
   return (
     <div className="space-y-8">
@@ -102,7 +97,7 @@ export function UnitDetails({
             </h3>
             <div className="flex items-center gap-3 rounded-[18px] border border-line bg-pearl px-3 py-3">
               {progress ? (
-                <ProgressBar progress={progress} />
+                <UploadStatus progress={progress} what={`assessment, ${unit.code}`} onCancel={cancel} />
               ) : a ? (
                 <>
                   <span className="flex size-9 shrink-0 items-center justify-center rounded-[6px] bg-card text-ink-2">
@@ -117,15 +112,16 @@ export function UnitDetails({
                       characters{a.truncated ? " · first part only" : ""}
                     </div>
                   </div>
-                  <UploadButton label="Replace" onUpload={onUpload} />
+                  <UploadButton label="Replace" onUpload={start} />
                 </>
               ) : (
                 <>
                   <span className="flex-1 text-[14px] text-ink-3">No assessment uploaded yet</span>
-                  <UploadButton label="Upload assessment" onUpload={onUpload} />
+                  <UploadButton label="Upload assessment" onUpload={start} />
                 </>
               )}
             </div>
+            {cancelled && <UploadCancelled className="mt-2" />}
             {a?.summary && <p className="mt-2 text-[14px] leading-5 text-ink-2">{a.summary}</p>}
             {error && (
               <p role="alert" className="mt-2 flex items-start gap-2 text-[14px] text-negative">
