@@ -1,5 +1,6 @@
 "use client";
 
+import type { StateCode } from "@/lib/state-laws";
 import type { EnglishLevel } from "@/lib/writing-style";
 import type { TrainerBlock } from "@/lib/trainer-types";
 import { AlertIcon, CheckIcon, DownloadIcon, RetryIcon, SpinnerIcon } from "../icons";
@@ -12,7 +13,8 @@ export type JobMeta = {
   unitCode: string;
   unitTitle: string;
   level: EnglishLevel;
-  country: string;
+  /** State or territory whose laws the copy follows; "" = none chosen. */
+  state: StateCode | "";
   variant: number;
   /** The student's signature image (PNG data URL), if they signed. */
   signature?: string;
@@ -24,7 +26,7 @@ export type JobMeta = {
 export type Result =
   | ({ status: "queued" } & JobMeta)
   | ({ status: "writing" } & JobMeta)
-  | ({ status: "done"; content: string } & JobMeta)
+  | ({ status: "done"; content: string; /** What the checks could not fix. */ notes?: string[] } & JobMeta)
   | ({ status: "error"; error: string } & JobMeta);
 export type DoneResult = Extract<Result, { status: "done" }>;
 
@@ -93,6 +95,16 @@ export function CopiesPanel({
                     <span className="mr-2 text-[12px] text-ink-3">{r.unitCode}</span>
                     <span className="text-[14px] text-ink">{r.unitTitle}</span>
                     {r.status === "error" && <div className="text-[14px] text-negative">{r.error}</div>}
+                    {r.status === "done" && r.notes && r.notes.length > 0 && (
+                      <ul className="mt-1 space-y-0.5 text-[14px] text-negative">
+                        {r.notes.map((note) => (
+                          <li key={note} className="flex items-start gap-1.5">
+                            <AlertIcon width={14} height={14} className="mt-0.5 shrink-0" />
+                            Please check. {note}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                   </div>
                   {r.status === "done" && (
                     <>

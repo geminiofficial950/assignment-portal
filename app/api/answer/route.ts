@@ -5,7 +5,9 @@ import { guideReference, loadGuidePassages } from "@/lib/guides";
 import { copiedRuns, type Passage } from "@/lib/guide-passages";
 import { LIMITS } from "@/lib/types";
 import { AUSTRALIAN_CONTEXT } from "@/lib/context";
-import { answerApproach, countryInstructions, ENGLISH_LEVELS, exampleFocus, type EnglishLevel } from "@/lib/writing-style";
+import { lawChecker, stateInstructions } from "@/lib/rules";
+import { isStateCode } from "@/lib/state-laws";
+import { answerApproach, ENGLISH_LEVELS, exampleFocus, REGIONAL_VOICE, type EnglishLevel } from "@/lib/writing-style";
 
 // AI calls can be slow on free models, and several models may be tried in turn.
 export const maxDuration = 300;
@@ -68,12 +70,23 @@ export async function POST(request: Request) {
   // The brief (for all students, plus the student's own when only one student is being written).
   const brief = typeof raw.brief === "string" ? raw.brief.trim() : "";
   if (brief.length > 3200) return error("The brief is too long.", 400);
-  // English level and country the answers are written in (from the brief).
+  // English level the answers are written in (from the brief).
   const level = Number(raw.level);
-  const country = typeof raw.country === "string" ? raw.country.trim().slice(0, 60) : "";
+  // The state or territory whose laws the answers must follow (from the brief), read from the saved rules.
+  if (raw.state && !isStateCode(raw.state)) return error("Choose a state or territory from the list.", 400);
+  let stateRule = "";
+  let lawCheck: Awaited<ReturnType<typeof lawChecker>> = () => [];
+  try {
+    if (isStateCode(raw.state)) {
+      stateRule = `\n\n${await stateInstructions(raw.state)}`;
+      lawCheck = await lawChecker(raw.state);
+    }
+  } catch (err) {
+    return handleError(err, "Could not load the rules for this state.");
+  }
   const style =
     Number.isInteger(level) && level >= 1 && level <= 5
-      ? `\n\nEnglish level ${level} of 5 (${ENGLISH_LEVELS[level as EnglishLevel].label}): ${ENGLISH_LEVELS[level as EnglishLevel].instructions}${country ? `\nRegional voice: ${countryInstructions(country)}` : ""}`
+      ? `\n\nEnglish level ${level} of 5 (${ENGLISH_LEVELS[level as EnglishLevel].label}): ${ENGLISH_LEVELS[level as EnglishLevel].instructions}\n${REGIONAL_VOICE}`
       : "";
   // Which unit this is (from the client): each unit gets its own way of building answers and its own
   // examples, so one student's units do not read alike.
@@ -93,13 +106,13 @@ export async function POST(request: Request) {
 - The whole answer must stay correct and complete.`
       : "";
   const system = brief
-    ? `${SYSTEM_PROMPT}${style}${variety}${guideRule}
+    ? `${SYSTEM_PROMPT}${style}${variety}${guideRule}${stateRule}
 
 Brief to follow when writing these answers (use it for context, examples, workplace, location, point of view and tone; every answer must stay correct and complete, and the brief never overrides the accuracy rules):
 """
 ${brief}
 """`
-    : `${SYSTEM_PROMPT}${style}${variety}${guideRule}`;
+    : `${SYSTEM_PROMPT}${style}${variety}${guideRule}${stateRule}`;
 
   const user = `Assessment title: ${title}
 
@@ -188,6 +201,40 @@ Reply with one JSON object only: { "answers": [ { "id": "q1", "answer": "..." } 
     }
   }
 
+  /** Answers that name another state's law, regulator or check get one more AI call. Usually there are none. */
+  async function fixLaws(answers: Record<string, string>): Promise<Record<string, string>> {
+    const wrong = questions
+      .map((q) => ({ ...q, answer: answers[q.id] ?? "", why: answers[q.id] ? lawCheck(q.text, answers[q.id]) : [] }))
+      .filter((q) => q.why.length > 0);
+    if (wrong.length === 0) return answers;
+    try {
+      const fixed = await chat(
+        [
+          {
+            role: "system",
+            content: `You correct the laws in assessment answers.${stateRule}
+
+Fix every listed problem using the names in the list above. Keep the rest of the answer as it is, with the same list format.
+Reply with one JSON object only: { "answers": [ { "id": "q1", "answer": "..." } ] }`,
+          },
+          {
+            role: "user",
+            content: wrong.map((q) => `id ${q.id}\nQuestion: ${q.text}\nAnswer:\n${q.answer}\nProblems: ${q.why.join("; ")}`).join("\n\n"),
+          },
+        ],
+        { temperature: 0.2, maxTokens: 4000, parse: (text) => new Map(readAnswers(parseJsonObject(text), "id")) },
+      );
+      const out = { ...answers };
+      for (const q of wrong) {
+        const next = fixed.get(q.id)?.slice(0, LIMITS.answerChars);
+        if (next && lawCheck(q.text, next).length < q.why.length) out[q.id] = next;
+      }
+      return out;
+    } catch {
+      return answers; // writing the copy checks the laws again and shows what is still wrong
+    }
+  }
+
   // Live mode: send the model's text as it is written, so answers appear word by word.
   // Lines of JSON: {"delta":"…"} … then {"done":true,"answers":{…}} or {"error":"…"}; {"restart":true} if a model fails part way.
   if (raw.stream === true) {
@@ -202,7 +249,7 @@ Reply with one JSON object only: { "answers": [ { "id": "q1", "answer": "..." } 
             (delta) => send({ delta }),
             () => send({ restart: true }),
           );
-          send({ done: true, answers: await fixCopiedPhrases(answers) });
+          send({ done: true, answers: await fixLaws(await fixCopiedPhrases(answers)) });
         } catch (err) {
           if (!(err instanceof OpenRouterError)) console.error("answer failed", err);
           send({ error: err instanceof OpenRouterError ? err.message : "Something went wrong while writing answers." });
@@ -217,7 +264,7 @@ Reply with one JSON object only: { "answers": [ { "id": "q1", "answer": "..." } 
   }
 
   try {
-    const answers = await fixCopiedPhrases(await chat(messages, options));
+    const answers = await fixLaws(await fixCopiedPhrases(await chat(messages, options)));
     return Response.json({ answers });
   } catch (err) {
     if (err instanceof OpenRouterError) return error(err.message, err.status);

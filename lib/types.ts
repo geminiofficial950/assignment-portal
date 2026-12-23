@@ -1,3 +1,5 @@
+import type { StateCode } from "./state-laws";
+
 /**
  * Who fills in a detail:
  *  student    the student (a column in the student table)
@@ -65,12 +67,17 @@ export type Question = {
 /** A question plus the shared answer or key points typed by the user (may be empty). */
 export type QuestionWithAnswer = { number: string; text: string; answer: string };
 
+/** A question of one copy. `keep`: use this wording as it is. `taken`: other students' wordings to stay away from. */
+export type CopyQuestion = QuestionWithAnswer & { keep?: string; taken?: string[] };
+
 export const LIMITS = {
   /** Details (fields) one assessment can ask for. */
   fields: 80,
   questions: 300,
   questionChars: 2000,
   answerChars: 5000,
+  /** Other students' wordings sent along for one answer. */
+  taken: 5,
 } as const;
 
 export type GenerateRequest = {
@@ -79,8 +86,9 @@ export type GenerateRequest = {
   fields: StudentField[];
   student: Record<string, string>;
   level: number;
-  country: string;
-  questions: QuestionWithAnswer[];
+  /** Australian state or territory whose laws the answers follow; "" = none chosen. */
+  state: StateCode | "";
+  questions: CopyQuestion[];
   /** Optional instructions for this student: the brief for all students plus their own. */
   brief?: string;
   /** false: build the copy from the answers as they are, with no AI call (one student). */
@@ -89,6 +97,12 @@ export type GenerateRequest = {
   variant: number;
 };
 
-export type GenerateResponse = { content: string };
+export type GenerateResponse = {
+  content: string;
+  /** The answer in the copy for every question, in order; "" when there is none. */
+  answers: string[];
+  /** Problems the checks found and the AI could not fix, for a person to look at. */
+  notes: string[];
+};
 
 export type ApiError = { error: string };
