@@ -3,15 +3,17 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { CourseInfo } from "@/lib/course-types";
-import type { GenerateRequest, StudentField } from "@/lib/types";
-import { copyVariant, DEFAULT_COUNTRY, type EnglishLevel } from "@/lib/writing-style";
+import { LIMITS, type GenerateRequest, type GenerateResponse, type StudentField } from "@/lib/types";
+import { readsTheSame } from "@/lib/copy-check";
+import { AREA_NAMES, isStateCode, type StateCode } from "@/lib/state-laws";
+import { copyVariant, type EnglishLevel } from "@/lib/writing-style";
 import { downloadDocx, downloadZip, fillsWordFile, loadUploadedFile, safeFileName, type ExportItem, type ExportReport } from "@/lib/export-docx";
 import { SIGNATURE_TOKEN, type Signatures } from "@/lib/markdown";
 import { CheckIcon, DownloadIcon, SpinnerIcon } from "../icons";
 import { Modal } from "../unit-modal";
 import { api, btnPrimary, btnSecondary, card, glassBar, Hint, Segmented, SelectBox } from "../ui";
 import { CopiesPanel, jobKey, type DoneResult, type JobMeta, type Result } from "./copies-panel";
-import { BRIEF_KEY, COUNTRY_KEY, LEVEL_KEY, type GlobalBrief, formatDate, isDateField, isOptionalField, isSignatureField, newRow, StudentsTable, trainerForRow, type Row, type RowProgress } from "./students-table";
+import { BRIEF_KEY, LEVEL_KEY, STATE_KEY, type GlobalBrief, formatDate, isDateField, isOptionalField, isSignatureField, newRow, StudentsTable, trainerForRow, type Row, type RowProgress } from "./students-table";
 import { answerKey, UnitsPanel, type ReadyUnit } from "./units-panel";
 import { SavedAnswersModal } from "./saved-answers-modal";
 import { createTypewriter, liveFraction, streamAnswers, waitingFraction } from "./live-answers";
@@ -20,6 +22,8 @@ import { formatFieldValue, isMainStudentField } from "@/lib/fields";
 import { isTrainerField, trainerBlock, trainerFieldValue, type TrainerInfo } from "@/lib/trainer-types";
 
 const CONCURRENCY = 3;
+/** How often a copy that reads the same as another student's is sent back. */
+const SAME_ROUNDS = 1;
 /** Questions sent per /api/answer request. */
 const ANSWER_CHUNK = 8;
 /** /api/answer requests running at once for one unit. */
@@ -102,12 +106,12 @@ export function WriteWorkspace({ initialCourses, trainers }: { initialCourses: C
   const trainerFields = allFields.filter(isTrainerField);
 
   const [rows, setRows] = useState<Row[]>(() => [newRow()]);
-  // The brief for all students carries the default English level and country.
-  const [globalBrief, setGlobalBrief] = useState<GlobalBrief>({ text: "", level: 3, country: DEFAULT_COUNTRY });
-  /** A student's own level and country, or the ones from the brief for all students. */
-  const styleFor = (row: Row): { level: EnglishLevel; country: string } => ({
+  // The brief for all students carries the default English level and state.
+  const [globalBrief, setGlobalBrief] = useState<GlobalBrief>({ text: "", level: 3, state: "" });
+  /** A student's own level and state, or the ones from the brief for all students. */
+  const styleFor = (row: Row): { level: EnglishLevel; state: StateCode | "" } => ({
     level: row.values[LEVEL_KEY] ? (Number(row.values[LEVEL_KEY]) as EnglishLevel) : globalBrief.level,
-    country: row.values[COUNTRY_KEY] || globalBrief.country,
+    state: isStateCode(row.values[STATE_KEY]) ? row.values[STATE_KEY] : globalBrief.state,
   });
   const briefFor = (row: Row) =>
     [globalBrief.text.trim(), row.values[BRIEF_KEY]?.trim() ?? ""].filter(Boolean).join("\n\n");
@@ -212,8 +216,8 @@ export function WriteWorkspace({ initialCourses, trainers }: { initialCourses: C
   // With several students, each student's own brief is applied to their copy instead.
   const singleStudent = filledRows.length === 1 ? filledRows[0] : undefined;
   const answerBrief = singleStudent ? briefFor(singleStudent) : globalBrief.text.trim();
-  // The level and country the answers are written in: the student's own when there is one student.
-  const answerStyle = singleStudent ? styleFor(singleStudent) : { level: globalBrief.level, country: globalBrief.country };
+  // The level and state the answers are written in: the student's own when there is one student.
+  const answerStyle = singleStudent ? styleFor(singleStudent) : { level: globalBrief.level, state: globalBrief.state };
 
   async function writeAnswers(uid: string, questionIds: string[], overwrite: boolean) {
     const unit = units.find((u) => u.id === uid);
@@ -261,7 +265,7 @@ export function WriteWorkspace({ initialCourses, trainers }: { initialCourses: C
             questions: chunk.map((q) => ({ id: q.id, number: q.number, text: q.text })),
             brief: answerBrief,
             level: answerStyle.level,
-            country: answerStyle.country,
+            state: answerStyle.state,
             // Each unit is written its own way, so one student's units do not read alike.
             variant: copyVariant(0, units.indexOf(unit)),
           },
@@ -319,6 +323,52 @@ export function WriteWorkspace({ initialCourses, trainers }: { initialCourses: C
     return any ? values[any.id].trim() : `Student ${index + 1}`;
   }
 
+  /** Finished answers per unit and student, so every new copy can be compared with the ones before it. */
+  const finished = useRef(new Map<string, Map<string, string[]>>());
+
+  /**
+   * Writes one copy. Answers that read the same as another student's are written again; the others keep
+   * their wording. Comparing is plain code, so it costs nothing when all copies are different.
+   */
+  async function writeDistinct(body: GenerateRequest, meta: JobMeta): Promise<{ content: string; notes: string[] }> {
+    const send = (questions: GenerateRequest["questions"]) =>
+      api<GenerateResponse>("/api/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...body, questions }),
+      }, `Writing ${meta.name} · ${meta.unitCode}`);
+    let data = await send(body.questions);
+    if (!meta.reword) return data;
+
+    const unitCopies = finished.current.get(meta.unitId) ?? new Map<string, string[]>();
+    finished.current.set(meta.unitId, unitCopies);
+    const others = (i: number) =>
+      [...unitCopies].filter(([rowId]) => rowId !== meta.rowId).map(([, answers]) => answers[i]).filter(Boolean);
+    const sameAsOthers = () =>
+      data.answers.flatMap((answer, i) => (answer && others(i).some((o) => readsTheSame(o, answer)) ? [i] : []));
+
+    let same = sameAsOthers();
+    for (let round = 0; same.length > 0 && round < SAME_ROUNDS; round++) {
+      try {
+        data = await send(
+          body.questions.map((q, i) =>
+            same.includes(i)
+              ? { ...q, taken: [...new Set(others(i))].slice(-LIMITS.taken) }
+              : { ...q, keep: data.answers[i] || undefined },
+          ),
+        );
+      } catch {
+        break; // the copy in hand is complete: keep it and say what is the same
+      }
+      same = sameAsOthers();
+    }
+    unitCopies.set(meta.rowId, data.answers);
+    return {
+      content: data.content,
+      notes: [...data.notes, ...same.map((i) => `Question ${body.questions[i].number}: it reads the same as another student’s answer.`)],
+    };
+  }
+
   async function writeOne(row: Row, meta: JobMeta) {
     const unit = units.find((u) => u.id === meta.unitId);
     if (!course || !unit) return;
@@ -345,24 +395,20 @@ export function WriteWorkspace({ initialCourses, trainers }: { initialCourses: C
       ),
       brief: briefFor(row),
       level: meta.level,
-      country: meta.country,
+      state: meta.state,
       questions: unit.assessment.questions.map((q) => ({
         number: q.number,
         text: q.text,
         answer: answersRef.current[answerKey(unit.id, q.id)]?.trim() ?? "",
       })),
       variant: meta.variant,
-      // One student: the answers were already written in their brief, level and country,
+      // One student: the answers were already written in their brief, level and state,
       // so the copy is built from them as they are, with no second AI call.
       reword: meta.reword,
     };
     try {
-      const data = await api<{ content: string }>("/api/generate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      }, `Writing ${meta.name} · ${meta.unitCode}`);
-      setResults((r) => ({ ...r, [key]: { status: "done", content: data.content, ...meta } }));
+      const { content, notes } = await writeDistinct(body, meta);
+      setResults((r) => ({ ...r, [key]: { status: "done", content, notes, ...meta } }));
     } catch (err) {
       const error = err instanceof Error ? err.message : "Writing failed.";
       setResults((r) => ({ ...r, [key]: { status: "error", error, ...meta } }));
@@ -383,6 +429,7 @@ export function WriteWorkspace({ initialCourses, trainers }: { initialCourses: C
   }
 
   function generateAll() {
+    finished.current.clear();
     const queue = filledRows.flatMap((row, i) => {
       const snapshot = { ...row, values: { ...row.values } };
       const name = displayName(row.values, rows.indexOf(row));
@@ -419,11 +466,11 @@ export function WriteWorkspace({ initialCourses, trainers }: { initialCourses: C
   function retry(r: Result) {
     const row = rows.find((x) => x.id === r.rowId);
     if (!row) return;
-    const { rowId, unitId: uid, name, unitCode, unitTitle, level: lv, country: ct, variant, signature, trainer: tr, reword } = r;
+    const { rowId, unitId: uid, name, unitCode, unitTitle, level: lv, state, variant, signature, trainer: tr, reword } = r;
     void runQueue([
       {
         row: { ...row, values: { ...row.values } },
-        meta: { rowId, unitId: uid, name, unitCode, unitTitle, level: lv, country: ct, variant, signature, trainer: tr, reword },
+        meta: { rowId, unitId: uid, name, unitCode, unitTitle, level: lv, state, variant, signature, trainer: tr, reword },
       },
     ]);
   }
@@ -675,6 +722,9 @@ export function WriteWorkspace({ initialCourses, trainers }: { initialCourses: C
                     : filledRows.length > 1
                       ? "Each student’s own brief is applied to their copy."
                       : "No brief added. Add one in Students to shape the answers."}
+                {answerStyle.state
+                  ? ` Laws and regulations follow ${AREA_NAMES[answerStyle.state]}.`
+                  : " No state chosen: pick one in the brief so laws and regulations match your state."}
               </p>
               <UnitsPanel
                 units={units}
@@ -698,7 +748,7 @@ export function WriteWorkspace({ initialCourses, trainers }: { initialCourses: C
               lead={
                 filledRows.length === 1
                   ? "The copy uses your answers exactly as they are now, so any edit you made shows in it. No extra AI is used."
-                  : "The AI rewords the answers for each student in their own English level, country and brief, so no two copies read the same."
+                  : "The AI rewords the answers for each student in their own English level, state and brief, so no two copies read the same."
               }
             >
               <div className="space-y-8">
@@ -823,7 +873,7 @@ export function WriteWorkspace({ initialCourses, trainers }: { initialCourses: C
       )}
       {readResult?.status === "done" && (
         <Modal
-          eyebrow={`${readResult.unitCode} · Level ${readResult.level} · ${readResult.country}`}
+          eyebrow={`${readResult.unitCode} · Level ${readResult.level}${readResult.state ? ` · ${AREA_NAMES[readResult.state]} laws` : ""}`}
           title={readResult.name}
           onClose={() => {
             editorDirty.current = false;
@@ -840,7 +890,7 @@ export function WriteWorkspace({ initialCourses, trainers }: { initialCourses: C
             // Saved edits replace the copy, so every later download uses them.
             onSave={(content) => {
               const key = reading!;
-              setResults((r) => (r[key]?.status === "done" ? { ...r, [key]: { ...r[key], content } } : r));
+              setResults((r) => (r[key]?.status === "done" ? { ...r, [key]: { ...r[key], content, notes: [] } } : r));
             }}
             onDownload={(content) => {
               const item = exportItem(readResult, false);

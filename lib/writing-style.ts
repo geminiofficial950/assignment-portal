@@ -38,29 +38,9 @@ export const ENGLISH_LEVELS: Record<
   },
 };
 
-export const COUNTRIES = [
-  { name: "India", spelling: "British" },
-  { name: "Pakistan", spelling: "British" },
-  { name: "Bangladesh", spelling: "British" },
-  { name: "Sri Lanka", spelling: "British" },
-  { name: "Nepal", spelling: "British" },
-  { name: "Philippines", spelling: "American" },
-  { name: "Malaysia", spelling: "British" },
-  { name: "Singapore", spelling: "British" },
-  { name: "Nigeria", spelling: "British" },
-  { name: "Kenya", spelling: "British" },
-  { name: "Ghana", spelling: "British" },
-  { name: "South Africa", spelling: "British" },
-  { name: "United Arab Emirates", spelling: "British" },
-  { name: "United Kingdom", spelling: "British" },
-  { name: "Ireland", spelling: "British" },
-  { name: "United States", spelling: "American" },
-  { name: "Canada", spelling: "Canadian" },
-  { name: "Australia", spelling: "Australian" },
-  { name: "New Zealand", spelling: "British" },
-] as const;
-
-export const DEFAULT_COUNTRY = "Australia";
+/** The college is in Australia, so every answer uses Australian English. */
+export const REGIONAL_VOICE =
+  "Regional voice: Write the way an English speaker from Australia naturally writes. Use Australian spelling conventions. Use phrasing, expressions and, where an example helps, local examples that are natural for Australia, without exaggerating them into a stereotype.";
 
 // Each student in a batch gets a different way of building answers, so copies read as separate work.
 const ANSWER_APPROACHES = [
@@ -100,14 +80,4 @@ export function exampleFocus(variant: number): string {
 /** Variant for one student's copy of one unit: different for every student in a unit and every unit of a student. */
 export function copyVariant(studentIndex: number, unitIndex: number): number {
   return studentIndex + unitIndex * 3;
-}
-
-export function countryInstructions(country: string): string {
-  const known = COUNTRIES.find(
-    (c) => c.name.toLowerCase() === country.toLowerCase(),
-  );
-  const spelling = known
-    ? `Use ${known.spelling} spelling conventions.`
-    : "Use the spelling convention most common in that country.";
-  return `Write the way an English speaker from ${country} naturally writes. ${spelling} Use phrasing, expressions and, where an example helps, local examples that are natural for ${country}, without exaggerating them into a stereotype.`;
 }

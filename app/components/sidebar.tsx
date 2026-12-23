@@ -3,12 +3,14 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { SVGProps } from "react";
+import { useRulesUpdates } from "./rules-badge";
 
 const PATHS = {
   mark: "M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5M9 13h6M9 17h4",
   write: "M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z",
   courses: "M4 19.5A2.5 2.5 0 0 1 6.5 17H20V2H6.5A2.5 2.5 0 0 0 4 4.5v15zM4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5",
   trainers: "M12 14l9-5-9-5-9 5 9 5zM12 14v7M5 11.5V16c0 1.5 3 3 7 3s7-1.5 7-3v-4.5",
+  rules: "M12 3v18M7 21h10M4 7h16M7 7l-3 7a3 3 0 0 0 6 0zM17 7l-3 7a3 3 0 0 0 6 0z",
   settings: "M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6",
 };
 type IconName = keyof typeof PATHS;
@@ -32,13 +34,16 @@ function Icon({ name, size = 18, ...rest }: { name: IconName; size?: number } & 
   );
 }
 
-const NAV: { group: string; items: { href: string; label: string; icon: IconName }[] }[] = [
+const RULES_PATH = "/rules";
+
+const NAV: { group: string; items: { href: string; label: string; short?: string; icon: IconName }[] }[] = [
   {
     group: "Workspace",
     items: [
       { href: "/", label: "Write", icon: "write" },
       { href: "/courses", label: "Courses", icon: "courses" },
       { href: "/trainers", label: "Trainers", icon: "trainers" },
+      { href: RULES_PATH, label: "Rules and regulations", short: "Rules", icon: "rules" },
     ],
   },
   { group: "System", items: [{ href: "/settings", label: "Settings", icon: "settings" }] },
@@ -46,12 +51,24 @@ const NAV: { group: string; items: { href: string; label: string; icon: IconName
 
 const isActive = (href: string, path: string) => (href === "/" ? path === "/" : path.startsWith(href));
 
+/** Laws with an update waiting for Refresh. */
+function UpdateCount({ count }: { count: number }) {
+  if (count === 0) return null;
+  return (
+    <span title="New updates: open and refresh" className="-mr-1.5 grid h-5 min-w-5 shrink-0 place-items-center rounded-full bg-accent px-1.5 text-[12px] font-semibold text-white">
+      {count}
+      <span className="sr-only"> new</span>
+    </span>
+  );
+}
+
 /**
  * Main navigation: a dark rail down the left, each page with its icon and name.
  * On small screens it becomes a bar across the top.
  */
 export function Sidebar() {
   const path = usePathname();
+  const updates = useRulesUpdates();
   return (
     <>
       <aside
@@ -83,7 +100,8 @@ export function Sidebar() {
                         }`}
                       >
                         <Icon name={it.icon} className="shrink-0" />
-                        {it.label}
+                        <span className="min-w-0 flex-1 truncate">{it.label}</span>
+                        {it.href === RULES_PATH && <UpdateCount count={updates} />}
                       </Link>
                     </li>
                   );
@@ -105,14 +123,15 @@ export function Sidebar() {
             <Link
               key={it.href}
               href={it.href}
-              aria-label={it.label}
+              aria-label={it.href === RULES_PATH && updates > 0 ? `${it.label}, ${updates} new` : it.label}
               aria-current={active ? "page" : undefined}
               className={`flex h-9 items-center gap-1.5 rounded-[10px] px-2.5 text-[13px] transition-colors ${
                 active ? "bg-black/[0.06] text-ink" : "text-ink-2 hover:bg-black/[0.04] hover:text-ink"
               }`}
             >
               <Icon name={it.icon} size={16} />
-              <span className="hidden min-[420px]:inline">{it.label}</span>
+              <span className="hidden min-[420px]:inline">{it.short ?? it.label}</span>
+              {it.href === RULES_PATH && <UpdateCount count={updates} />}
             </Link>
           );
         })}

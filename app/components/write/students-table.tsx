@@ -5,6 +5,7 @@ import { useState } from "react";
 import type { TrainerInfo } from "@/lib/trainer-types";
 import type { StudentField } from "@/lib/types";
 import { ENGLISH_LEVELS, type EnglishLevel } from "@/lib/writing-style";
+import { AREA_NAMES, isStateCode, type StateCode } from "@/lib/state-laws";
 import { AlertIcon, CheckIcon, ClipboardIcon, PenIcon, PlusIcon, SpinnerIcon, XIcon } from "../icons";
 import { BriefModal } from "./brief-modal";
 import { SignatureModal } from "./signature-modal";
@@ -20,9 +21,9 @@ export const MAX_ROWS = 100;
 export const MAX_BRIEF = 1500;
 /** Key in a row's values for that student's brief (not a document field). */
 export const BRIEF_KEY = "__brief";
-/** Keys in a row's values for that student's own English level and country (empty = same as all students). */
+/** Keys in a row's values for that student's own English level and state (empty = same as all students). */
 export const LEVEL_KEY = "__level";
-export const COUNTRY_KEY = "__country";
+export const STATE_KEY = "__state";
 /** Key in a row's values for that student's own trainer: empty = the trainer for all students, NO_TRAINER = none. */
 export const TRAINER_KEY = "__trainer";
 export const NO_TRAINER = "none";
@@ -34,11 +35,11 @@ export function trainerForRow(row: Row, trainers: TrainerInfo[], globalTrainerId
   return trainers.find((t) => t.id === (own || globalTrainerId));
 }
 
-/** The brief for all students, with the default English level and country. */
-export type GlobalBrief = { text: string; level: EnglishLevel; country: string };
+/** The brief for all students, with the default English level and state ("" = no state chosen). */
+export type GlobalBrief = { text: string; level: EnglishLevel; state: StateCode | "" };
 
-/** Whether a student has anything of their own: brief text, level or country. */
-export const hasOwnBrief = (row: Row) => Boolean(row.values[BRIEF_KEY] || row.values[LEVEL_KEY] || row.values[COUNTRY_KEY]);
+/** Whether a student has anything of their own: brief text, level or state. */
+export const hasOwnBrief = (row: Row) => Boolean(row.values[BRIEF_KEY] || row.values[LEVEL_KEY] || row.values[STATE_KEY]);
 let idCounter = 0;
 export const newRow = (): Row => ({ id: `row-${++idCounter}`, values: {} });
 
@@ -164,7 +165,7 @@ export function StudentsTable({
           Brief for all students
         </button>
         <span className="min-w-0 flex-1 truncate text-[14px] text-ink-3">
-          {`Level ${globalBrief.level} · ${ENGLISH_LEVELS[globalBrief.level].label} · ${globalBrief.country}`}
+          {`Level ${globalBrief.level} · ${ENGLISH_LEVELS[globalBrief.level].label} · ${globalBrief.state ? `${AREA_NAMES[globalBrief.state]} laws` : "No state chosen"}`}
           {globalBrief.text ? ` · ${globalBrief.text}` : " · No brief text yet"}
         </span>
         <div className="flex items-center gap-2">
@@ -399,7 +400,7 @@ export function StudentsTable({
           lead="The AI follows this when writing every student’s answers, for example a workplace, a role or examples to use. A student’s own brief is added to it."
           initial={globalBrief}
           maxLength={MAX_BRIEF}
-          onSave={(v) => setGlobalBrief({ text: v.text, level: v.level ?? globalBrief.level, country: v.country ?? globalBrief.country })}
+          onSave={(v) => setGlobalBrief({ text: v.text, level: v.level ?? globalBrief.level, state: v.state ?? "" })}
           onClose={() => setGlobalOpen(false)}
         />
       )}
@@ -410,9 +411,9 @@ export function StudentsTable({
           initial={{
             text: briefRow.values[BRIEF_KEY] ?? "",
             level: briefRow.values[LEVEL_KEY] ? (Number(briefRow.values[LEVEL_KEY]) as EnglishLevel) : null,
-            country: briefRow.values[COUNTRY_KEY] || null,
+            state: isStateCode(briefRow.values[STATE_KEY]) ? briefRow.values[STATE_KEY] : null,
           }}
-          inherit={{ level: globalBrief.level, country: globalBrief.country }}
+          inherit={{ level: globalBrief.level, state: globalBrief.state }}
           maxLength={MAX_BRIEF}
           onSave={(v) =>
             setRows((prev) =>
@@ -424,7 +425,7 @@ export function StudentsTable({
                         ...r.values,
                         [BRIEF_KEY]: v.text,
                         [LEVEL_KEY]: v.level ? String(v.level) : "",
-                        [COUNTRY_KEY]: v.country ?? "",
+                        [STATE_KEY]: v.state ?? "",
                       },
                     }
                   : r,

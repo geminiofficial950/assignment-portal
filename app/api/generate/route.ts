@@ -2,9 +2,12 @@ import { chat, OpenRouterError, parseJsonObject, readAnswers } from "@/lib/openr
 import { handleError, jsonError } from "@/lib/api";
 import { getAssessment } from "@/lib/store";
 import { AUSTRALIAN_CONTEXT } from "@/lib/context";
+import { readsTheSame } from "@/lib/copy-check";
+import { lawChecker, stateInstructions } from "@/lib/rules";
+import { AREA_NAMES, isStateCode, type StateCode } from "@/lib/state-laws";
 import { MAX_DOCUMENT_CHARS } from "@/lib/extract";
-import { answerApproach, countryInstructions, ENGLISH_LEVELS, exampleFocus, type EnglishLevel } from "@/lib/writing-style";
-import { LIMITS, type GenerateResponse, type QuestionWithAnswer } from "@/lib/types";
+import { answerApproach, ENGLISH_LEVELS, exampleFocus, REGIONAL_VOICE, type EnglishLevel } from "@/lib/writing-style";
+import { LIMITS, type GenerateResponse, type CopyQuestion } from "@/lib/types";
 
 // AI calls can be slow on free models, and several models may be tried in turn.
 export const maxDuration = 300;
@@ -20,21 +23,23 @@ const MAX_BRIEF_CHARS = 3200;
  */
 const REWORD_BATCH = 40;
 const REWORD_PARALLEL = 3;
+/** How often answers that fail a check are sent back. Most copies need none. */
+const FIX_ROUNDS = 1;
 
 type ValidRequest = {
   title: string;
   documentText: string;
   details: { label: string; value: string }[];
   level: EnglishLevel;
-  country: string;
-  questions: QuestionWithAnswer[];
+  state: StateCode | null;
+  questions: CopyQuestion[];
   variant: number;
   brief: string;
   /** false: build the copy from the answers as they are, without an AI call. */
   reword: boolean;
 };
 
-/** Body: { courseId, unitId, fields, student, level, country, questions, variant }. */
+/** Body: { courseId, unitId, fields, student, level, state, questions, variant }. */
 export async function POST(request: Request) {
   try {
     const raw = (await request.json().catch(() => null)) as Record<string, unknown> | null;
@@ -47,16 +52,17 @@ export async function POST(request: Request) {
     const parsed = validate({ ...raw, documentText: assessment.documentText, title: assessment.title });
     if (typeof parsed === "string") return jsonError(parsed, 400);
 
-    const content =
-      parsed.questions.length > 0 ? await writeFromAnswers(parsed) : await writeWholeDocument(parsed);
-    const body: GenerateResponse = { content };
+    const body: GenerateResponse =
+      parsed.questions.length > 0
+        ? await writeFromAnswers(parsed)
+        : { content: await writeWholeDocument(parsed), answers: [], notes: [] };
     return Response.json(body);
   } catch (err) {
     return handleError(err, "Something went wrong while writing.");
   }
 }
 
-function voice({ level, country, variant, brief }: ValidRequest): string {
+async function voice({ level, state, variant, brief }: ValidRequest): Promise<string> {
   const style = ENGLISH_LEVELS[level];
   const briefLine = brief
     ? `
@@ -65,10 +71,11 @@ Brief for this student (follow it for context, examples, workplace and tone; eve
 ${brief}
 """`
     : "";
-  return `${AUSTRALIAN_CONTEXT}
+  const stateRule = state ? `\n\n${await stateInstructions(state)}` : "";
+  return `${AUSTRALIAN_CONTEXT}${stateRule}
 
 English level ${level} of 5 (${style.label}): ${style.instructions}
-Regional voice: ${countryInstructions(country)}
+${REGIONAL_VOICE}
 How this student builds answers: ${answerApproach(variant)}
 Where an example helps, this student draws it from: ${exampleFocus(variant)}.${briefLine}`;
 }
@@ -77,7 +84,7 @@ Where an example helps, this student draws it from: ${exampleFocus(variant)}.${b
  * Questions were found: only the questions that have an answer are rewritten for this student.
  * The document is assembled here, so unanswered questions stay blank and the AI cannot add answers.
  */
-async function writeFromAnswers(req: ValidRequest): Promise<string> {
+async function writeFromAnswers(req: ValidRequest): Promise<GenerateResponse> {
   const answered = req.questions
     .map((q, i) => ({ ...q, key: `a${i + 1}` }))
     .filter((q) => q.answer);
@@ -85,17 +92,25 @@ async function writeFromAnswers(req: ValidRequest): Promise<string> {
     throw new OpenRouterError("Write at least one answer in Questions first.", 400);
   }
 
+  const check = await lawChecker(req.state);
   // One student: the answers were already written for them, so use them exactly as they are.
   if (!req.reword) {
-    return assemble(req, new Map(answered.map((q) => [q.key, q.answer])));
+    return finish(req, answered, new Map(answered.map((q) => [q.key, q.answer])), check);
   }
+  // Answers of this student that were fine already keep their wording.
+  const rewritten = new Map<string, string>(answered.flatMap((q) => (q.keep ? [[q.key, q.keep] as const] : [])));
+  const toWrite = answered.filter((q) => !q.keep);
 
+  // The shared answers may have been written for another state: the laws follow this student's state.
+  const lawRule = req.state
+    ? `Commonwealth laws, standards, services and terms the question needs stay the same. If the original names a law, regulator, worker check or tribunal of a state or territory other than ${AREA_NAMES[req.state]}, replace it with the ${AREA_NAMES[req.state]} one.`
+    : "Laws, standards, services and terms the question needs stay the same.";
   const system = `You rewrite answers so they read as this student's own work.
 For each answer: keep every required point and fact, but write it fresh in this student's own words and sentence structure. Do not copy sentences from the original answer.
 Other students get copies of the same answers, so every copy must read as separate work.
-Examples rule: wherever the original gives an example, quote, situation, scenario, workplace, person or object, write a NEW one about ${exampleFocus(req.variant)}. It must not repeat the original's example (not the same quote, object, place or situation), and it must be just as correct for the question. Laws, standards, services and terms the question needs stay the same. Do not add points that change the meaning.
+Examples rule: wherever the original gives an example, quote, situation, scenario, workplace, person or object, write a NEW one about ${exampleFocus(req.variant)}. It must not repeat the original's example (not the same quote, object, place or situation), and it must be just as correct for the question. ${lawRule} Do not add points that change the meaning.
 
-${voice(req)}
+${await voice(req)}
 
 Keep any list as a list, one item per line starting with "- ".
 Keep the same number of points. When a line starts with a part's name and a colon (for example "Description: …" or "Life domain: Physical"), keep that name and colon at the start of the line, exactly as written: each part goes into its own box in the document.
@@ -106,16 +121,21 @@ Include every key you were given, exactly once. Do not add other keys.`;
   const student = `Student: ${req.details.map((d) => `${d.label}: ${d.value}`).join(", ")}
 New examples for this student must be about: ${exampleFocus(req.variant)}.`;
 
+  const takenLine = (q: CopyQuestion) =>
+    q.taken?.length
+      ? `\nWordings already used by other students. Build yours with different sentences and do not repeat any:\n${q.taken.map((t) => `"""${t}"""`).join("\n")}`
+      : "";
+
   // Small batches written side by side: much faster than one very long reply, and a model
   // that drops an answer only has a few to redo.
   const batches: (typeof answered)[] = [];
-  for (let i = 0; i < answered.length; i += REWORD_BATCH) batches.push(answered.slice(i, i + REWORD_BATCH));
+  for (let i = 0; i < toWrite.length; i += REWORD_BATCH) batches.push(toWrite.slice(i, i + REWORD_BATCH));
 
   const rewordBatch = (batch: typeof answered) => {
     const keys = new Set(batch.map((q) => q.key));
     const user = `${student}
 
-${batch.map((q) => `key ${q.key}\nQuestion [${q.number}]: ${q.text}\nOriginal answer: ${q.answer}`).join("\n\n")}`;
+${batch.map((q) => `key ${q.key}\nQuestion [${q.number}]: ${q.text}\nOriginal answer: ${q.answer}${takenLine(q)}`).join("\n\n")}`;
     return chat(
       [
         { role: "system", content: system },
@@ -136,13 +156,77 @@ ${batch.map((q) => `key ${q.key}\nQuestion [${q.number}]: ${q.text}\nOriginal an
     );
   };
 
-  const rewritten = new Map<string, string>();
   for (let i = 0; i < batches.length; i += REWORD_PARALLEL) {
     const done = await Promise.all(batches.slice(i, i + REWORD_PARALLEL).map(rewordBatch));
     for (const m of done) for (const [k, v] of m) rewritten.set(k, v);
   }
 
-  return assemble(req, new Map(answered.map((q) => [q.key, rewritten.get(q.key)!])));
+  // Plain code checks every answer; only the ones that fail go back to the AI, with the reason.
+  const reasons = (q: (typeof answered)[number]): string[] => {
+    const answer = rewritten.get(q.key) ?? "";
+    const out = check(q.text, answer);
+    if (readsTheSame(answer, q.answer)) out.push("it reads the same as the original answer");
+    if (q.taken?.some((t) => readsTheSame(answer, t))) out.push("it reads the same as another student's answer");
+    return out;
+  };
+  for (let round = 0; round < FIX_ROUNDS; round++) {
+    const wrong = toWrite.map((q) => ({ q, why: reasons(q) })).filter((x) => x.why.length > 0).slice(0, REWORD_BATCH);
+    if (wrong.length === 0) break;
+    try {
+      const again = await chat(
+        [
+          { role: "system", content: system },
+          {
+            role: "user",
+            content: `${student}
+
+These answers were checked and sent back. Write each one again and fix every problem listed. If an answer reads the same as another one, build it with different sentences: change where it starts, the order and the linking words, or join or split sentences, and choose different words for every list item. Names of laws, regulators, checks and services stay exact. Keep every fact correct.
+
+${wrong
+  .map(
+    ({ q, why }) =>
+      `key ${q.key}\nQuestion [${q.number}]: ${q.text}\nAnswer to fix: ${rewritten.get(q.key)}\nProblems: ${why.join("; ")}${takenLine(q)}`,
+  )
+  .join("\n\n")}`,
+          },
+        ],
+        { temperature: 0.9, maxTokens: 12000, parse: (text) => new Map(readAnswers(parseJsonObject(text), "key")) },
+      );
+      for (const { q, why } of wrong) {
+        const before = rewritten.get(q.key)!;
+        const next = again.get(q.key);
+        if (!next) continue;
+        rewritten.set(q.key, next);
+        // Never swap an answer for one with more wrong in it.
+        if (reasons(q).length > why.length) rewritten.set(q.key, before);
+      }
+    } catch (err) {
+      // The copy is kept instead of failing; what is still wrong is reported below.
+      console.warn("[generate] could not fix answers:", err instanceof Error ? err.message : err);
+      break;
+    }
+  }
+
+  return finish(req, answered, rewritten, check);
+}
+
+/** The finished copy, its answers in question order, and any problem left for a person to check. */
+function finish(
+  req: ValidRequest,
+  answered: { key: string; number: string; text: string; answer: string }[],
+  written: Map<string, string>,
+  check: (question: string, answer: string) => string[],
+): GenerateResponse {
+  return {
+    content: assemble(req, written),
+    answers: req.questions.map((_, i) => written.get(`a${i + 1}`) ?? ""),
+    notes: answered.flatMap((q) => {
+      const answer = written.get(q.key) ?? "";
+      const why = check(q.text, answer);
+      if (req.reword && readsTheSame(answer, q.answer)) why.push("the AI did not reword it, so it reads the same as your saved answer");
+      return why.map((w) => `Question ${q.number}: ${w}.`);
+    }),
+  };
 }
 
 /**
@@ -172,7 +256,7 @@ async function writeWholeDocument(req: ValidRequest): Promise<string> {
 Answer every question or task in the assessment document fully and correctly, in order, keeping the original numbering, as this student would in their own words.
 Follow each question's instruction words and lengths (list, describe, explain, minimum words).
 
-${voice(req)}
+${await voice(req)}
 
 Output format, strictly:
 - Start with "# " and the assessment title.
@@ -233,8 +317,7 @@ function validate(raw: unknown): ValidRequest | string {
   const level = Number(body.level);
   if (!Number.isInteger(level) || level < 1 || level > 5) return "English level must be 1 to 5.";
 
-  const country = typeof body.country === "string" ? body.country.trim() : "";
-  if (!country || country.length > 60) return "Choose a country.";
+  if (body.state && !isStateCode(body.state)) return "Choose a state or territory from the list.";
 
   const brief = typeof body.brief === "string" ? body.brief.trim() : "";
   if (brief.length > MAX_BRIEF_CHARS) return "The brief is too long.";
@@ -262,10 +345,10 @@ function validate(raw: unknown): ValidRequest | string {
 
   const rawQuestions = Array.isArray(body.questions) ? body.questions : [];
   if (rawQuestions.length > LIMITS.questions) return `At most ${LIMITS.questions} questions are supported.`;
-  const questions: QuestionWithAnswer[] = [];
+  const questions: CopyQuestion[] = [];
   for (const q of rawQuestions) {
     if (!q || typeof q !== "object") return "Questions are malformed.";
-    const { number, text, answer } = q as Record<string, unknown>;
+    const { number, text, answer, keep, taken } = q as Record<string, unknown>;
     if (typeof text !== "string" || !text.trim()) continue;
     if (text.length > LIMITS.questionChars) return "A question is too long.";
     if (typeof answer === "string" && answer.length > LIMITS.answerChars) {
@@ -275,6 +358,10 @@ function validate(raw: unknown): ValidRequest | string {
       number: typeof number === "string" ? number.trim().slice(0, 30) : String(questions.length + 1),
       text: text.trim(),
       answer: typeof answer === "string" ? answer.trim() : "",
+      keep: typeof keep === "string" ? keep.trim().slice(0, LIMITS.answerChars) : undefined,
+      taken: Array.isArray(taken)
+        ? taken.filter((t): t is string => typeof t === "string").slice(0, LIMITS.taken).map((t) => t.slice(0, LIMITS.answerChars))
+        : undefined,
     });
   }
 
@@ -283,7 +370,7 @@ function validate(raw: unknown): ValidRequest | string {
     documentText,
     details,
     level: level as EnglishLevel,
-    country,
+    state: isStateCode(body.state) ? body.state : null,
     questions,
     variant: safeVariant,
     brief,
